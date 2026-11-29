@@ -50,6 +50,7 @@ import { createModelSelectionController } from './model-selection.js'
 import { currentRequest } from './request-context.js'
 import { createNetworkLog } from './network.js'
 import { createPackyCodePluginManager } from './plugin-version.js'
+import { createComposerSettingsController, DEFAULT_SHOW_COMPOSER_BALANCE } from './composer-settings.js'
 import { connectSettings, fieldValue, live, unwritable } from './preferences.js'
 import { createRouteAdapter } from './route.js'
 import {
@@ -109,6 +110,8 @@ export const Config = z.object({
   maxRetries: live(z.number().step(1).min(MIN_MAX_RETRIES).max(MAX_MAX_RETRIES).default(DEFAULT_MAX_RETRIES)),
   /** Idle watchdog bound (ms) between streamed events on the HTTP route. */
   streamIdleTimeoutMs: live(z.number().step(1).min(MIN_STREAM_IDLE_TIMEOUT_MS).max(MAX_STREAM_IDLE_TIMEOUT_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS)),
+  /** Whether the chat composer displays PackyCode remaining balances; on by default. */
+  showComposerBalance: live(z.boolean().default(DEFAULT_SHOW_COMPOSER_BALANCE)),
 })
 
 export function apply(ctx, config) {
@@ -131,6 +134,7 @@ export function apply(ctx, config) {
     autoReviewModel: fieldValue(config?.autoReviewModel),
     maxRetries: fieldValue(config?.maxRetries),
     streamIdleTimeoutMs: fieldValue(config?.streamIdleTimeoutMs),
+    showComposerBalance: fieldValue(config?.showComposerBalance),
   })
   const hosts = () => {
     const current = source() ?? {}
@@ -190,6 +194,7 @@ export function apply(ctx, config) {
   const attachments = () => ctx.get?.('attachments') ?? ctx.attachments
   const modelPreference = { writable: false, set: undefined }
   const routePreference = { writable: false, set: undefined }
+  const composerPreference = { writable: false, set: undefined }
   let refreshModels = () => {}
   const modelSelection = createModelSelectionController({
     readPreference: () => source() ?? {},
@@ -202,6 +207,11 @@ export function apply(ctx, config) {
     writePreference: patch => routePreference.set(patch),
     isWritable: () => routePreference.writable === true && typeof routePreference.set === 'function',
     onChange: () => refreshModels(),
+  })
+  const composerSettings = createComposerSettingsController({
+    readPreference: () => source() ?? {},
+    writePreference: patch => composerPreference.set(patch),
+    isWritable: () => composerPreference.writable === true && typeof composerPreference.set === 'function',
   })
 
   // ── the Claude Code CLI transport ─────────────────────────────────────────
@@ -456,6 +466,7 @@ export function apply(ctx, config) {
     searchPreference,
     modelPreference,
     routePreference,
+    composerPreference,
     imagePreference,
     autoReviewPreference,
   }))
@@ -523,6 +534,7 @@ export function apply(ctx, config) {
     autoReview,
     modelSelection,
     routeSettings,
+    composerSettings,
     images,
     imageOriginals: createImageOriginalReader({
       imageDirectory: join(dshHome, 'packycode-api', 'images'),
@@ -655,6 +667,11 @@ export {
   ROUTE_SETTINGS_DEFAULTS,
   ROUTE_SETTINGS_LIMITS,
 } from './route-settings.js'
+export {
+  createComposerSettingsController,
+  DEFAULT_SHOW_COMPOSER_BALANCE,
+  readComposerSettings,
+} from './composer-settings.js'
 export { createPackyCodeRpc } from './rpc.js'
 export {
   buildSearchRequest,

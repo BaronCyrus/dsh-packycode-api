@@ -183,7 +183,7 @@ export function PackyCodeImagesCard({ call, t }) {
 export function PackyCodeImageShortcut({ call, t, directory, prepare }) {
   const snapshot = react.useSyncExternalStore(listener => directory.subscribe(listener), () => directory.getSnapshot())
   const active = snapshot?.current?.provider === 'packycode'
-  const [ready, setReady] = react.useState(false)
+  const [view, setView] = react.useState({ ready: false, showBalance: false })
   const [error, setError] = react.useState()
   react.useEffect(() => {
     let live = true
@@ -192,18 +192,22 @@ export function PackyCodeImageShortcut({ call, t, directory, prepare }) {
       if (!active) return
       const current = ++generation
       void call('images/status').then(value => {
-        if (live && current === generation) setReady(value.imageEnabled && value.available && value.keys.some(key => !key.disabled))
-      }).catch(() => { if (live && current === generation) setReady(false) })
+        if (!live || current !== generation) return
+        setView({
+          ready: Boolean(value.imageEnabled && value.available && value.keys.some(key => !key.disabled)),
+          showBalance: value.showComposerBalance !== false,
+        })
+      }).catch(() => { if (live && current === generation) setView({ ready: false, showBalance: false }) })
     }
-    setReady(false)
+    setView({ ready: false, showBalance: false })
     refresh()
     window.addEventListener('packycode-images-updated', refresh)
     return () => { live = false; window.removeEventListener('packycode-images-updated', refresh) }
   }, [call, active])
-  if (!active || !ready) return null
+  if (!active || !view.ready) return null
   return <span className="pkc-image-shortcut"><button className="pkc-btn" type="button" title={t('imagesShortcutHint')} onClick={() => {
     try { prepare(t('imagesDraft')); setError(undefined) } catch { setError(t('imagesDraftBusy')) }
-  }}>{t('imagesCreate')}</button><ImageShortcutBalance call={call} t={t} />{error && <span className="pkc-error" role="alert">{error}</span>}</span>
+  }}>{t('imagesCreate')}</button>{view.showBalance && <ImageShortcutBalance call={call} t={t} />}{error && <span className="pkc-error" role="alert">{error}</span>}</span>
 }
 
 function GeneratedImage({ attachment, loadImage, openImage, t }) {

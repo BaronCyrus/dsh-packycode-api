@@ -216,3 +216,174 @@ test('the PackyCode quota still hides for other providers and after a failed rea
   // The image balance keeps its last figure, marked stale, as before.
   assert.equal(fx.image().figure, `≈${usd(80)}`)
 })
+
+test('the Settings toggle defaults to showing composer balances and can hide and restore them without affecting Settings balances', async t => {
+  const text = node => (typeof node === 'string' ? node : node.children.map(text).join(''))
+  let showComposerBalance = true
+  const current = { current: { provider: 'packycode', model: 'claude-opus-5-5' } }
+  let sessionState = { running: false }
+  let activity = {}
+  const calls = []
+  const subscribers = new Set()
+  const listeners = new Map()
+  const timers = new Map()
+  const slots = new Map()
+  let nextTimer = 0
+  let client
+  let root
+
+  const directory = {
+    getSnapshot: () => current,
+    subscribe(listener) { subscribers.add(listener); return () => subscribers.delete(listener) },
+  }
+  const rpc = {
+    async call(channel, endpoint, payload) {
+      assert.equal(channel, '/packycode-api')
+      calls.push({ endpoint, payload: structuredClone(payload) })
+      if (endpoint === 'status') {
+        return {
+          ok: true,
+          value: {
+            activeId: 'chat-b',
+            writable: false,
+            hosts: {},
+            defaults: {},
+            composerBalance: { writable: true, showComposerBalance },
+            keys: [{ id: 'chat-b', label: 'Main key', active: true, disabled: false }],
+          },
+        }
+      }
+      if (endpoint === 'groups') return { ok: true, value: { keys: [], descriptions: {} } }
+      if (endpoint === 'composer/update') {
+        showComposerBalance = payload.showComposerBalance
+        return { ok: true, value: { writable: true, showComposerBalance } }
+      }
+      if (endpoint === 'balance') {
+        if (payload?.composer === true && !showComposerBalance) {
+          return { ok: true, value: { showComposerBalance: false } }
+        }
+        return { ok: true, value: { ...chatBalance(), showComposerBalance } }
+      }
+      if (endpoint === 'images/status') {
+        return {
+          ok: true,
+          value: {
+            imageEnabled: true,
+            showComposerBalance,
+            writable: true,
+            available: true,
+            activeId: 'image-a',
+            keys: [{ id: 'image-a', label: 'Poster key', active: true }],
+            models: [{ id: 'gpt-image-2', qualities: ['auto'] }],
+          },
+        }
+      }
+      if (endpoint === 'images/balance') return { ok: true, value: imageBalance() }
+      if (endpoint === 'images/groups') return { ok: true, value: { keys: [], descriptions: {} } }
+      if (endpoint === 'conversation/activity') return { ok: true, value: structuredClone(activity) }
+      return { ok: false, error: { code: 'packycode/request-failed', message: 'PackyCode fixture: not under test', details: {} } }
+    },
+  }
+  const window = {
+    __ModuleLoader__: { load(spec) { client = spec.factory(name => (name === 'react' ? react : jsx)) } },
+    addEventListener(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, new Set())
+      listeners.get(name).add(fn)
+    },
+    removeEventListener(name, fn) { listeners.get(name)?.delete(fn) },
+    dispatchEvent(event) { for (const fn of [...(listeners.get(event.type) ?? [])]) fn() },
+    setTimeout: () => 0,
+    setInterval(fn, ms) { timers.set(++nextTimer, { fn, ms }); return nextTimer },
+    clearInterval(id) { timers.delete(id) },
+  }
+  vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    window,
+    Event: class { constructor(type) { this.type = type } },
+    document: { head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
+    navigator: {},
+  })
+  const ctx = {
+    locale: { register() {}, bind: () => key => zh[key] },
+    effect: fn => fn(),
+    get: name => ({
+      connection: { rpc },
+      sessions: {
+        scope: () => ({}),
+        binding: () => ({
+          session: {
+            getSnapshot: () => sessionState,
+            subscribe(listener) { subscribers.add(listener); return () => subscribers.delete(listener) },
+          },
+        }),
+      },
+      conversation: {
+        input: {
+          for: () => ({
+            state: { getSnapshot: () => ({ phase: 'plain', draft: '', occurrences: [] }) },
+            setDraft() {},
+          }),
+        },
+      },
+    })[name],
+    modelDirectories: { directoryFor: () => ({ store: directory }) },
+    inject(names, fn) { if (names.includes('sessions') && names.includes('conversation')) fn(ctx) },
+    slots: { inject: (_name, fn) => fn(), register(spec, component) { slots.set(spec.id ?? spec.key, { spec, component }) } },
+  }
+  client.apply(ctx)
+  const settingsSlot = slots.get('packycode-api')
+  const quotaSlot = slots.get('packycode-api-balance')
+  const shortcutSlot = slots.get('packycode-image-create')
+  t.after(() => act(async () => root?.unmount()))
+
+  await act(async () => {
+    root = create(react.createElement('div', null,
+      react.createElement(settingsSlot.component, settingsSlot.spec.inject()),
+      react.createElement('div', { id: 'composer' },
+        react.createElement(shortcutSlot.component, shortcutSlot.spec.inject('session')),
+        react.createElement(quotaSlot.component, quotaSlot.spec.inject('session')))))
+  })
+  await settle()
+
+  const composer = () => root.root.find(node => node.props.id === 'composer')
+  const accountsCard = () => root.root.find(node => node.type === 'section'
+    && node.findAll(child => child.type === 'h3' && text(child) === zh.accountsTitle).length === 1)
+  const toggleButton = () => accountsCard().find(node => node.type === 'button' && node.props.role === 'switch')
+  const composerQuotas = () => composer().findAll(node => node.type === 'span' && node.props.className === 'pkc-quota')
+
+  // Default ON: toggle is checked, enabled even on DSH 0.2 (writable: false for host overrides, true for volatile),
+  // and both composer balances are shown.
+  assert.equal(toggleButton().props['aria-checked'], true)
+  assert.equal(toggleButton().props.disabled, false)
+  assert.ok(text(accountsCard()).includes(zh.composerBalanceToggle))
+  assert.equal(composerQuotas().length, 2)
+
+  // Turn OFF: updates host, hides both composer balances, keeps Create image button and Settings balances.
+  await act(async () => toggleButton().props.onClick())
+  await settle()
+  assert.deepEqual(calls.filter(call => call.endpoint === 'composer/update').map(call => call.payload), [
+    { showComposerBalance: false },
+  ])
+  assert.equal(toggleButton().props['aria-checked'], false)
+  assert.equal(composerQuotas().length, 0)
+  assert.equal(composer().findAll(node => node.type === 'button' && text(node) === zh.imagesCreate).length, 1)
+  assert.ok(text(accountsCard()).includes(usd(42.5)), 'Settings page still displays key balances')
+
+  // Compaction status during a running CLI turn still renders while balance stays hidden.
+  activity = { selection: { keyId: 'chat-b', transport: 'cli', groupsKnown: true }, compaction: 'running' }
+  await act(async () => { sessionState = { running: true }; for (const listener of subscribers) listener() })
+  await settle()
+  assert.equal(composerQuotas().length, 0)
+  assert.ok(text(composer()).includes(zh.cliCompacting))
+  await act(async () => { sessionState = { running: false }; for (const listener of subscribers) listener() })
+  await settle()
+
+  // Turn back ON: restores both composer balances immediately.
+  await act(async () => toggleButton().props.onClick())
+  await settle()
+  assert.deepEqual(calls.filter(call => call.endpoint === 'composer/update').map(call => call.payload), [
+    { showComposerBalance: false },
+    { showComposerBalance: true },
+  ])
+  assert.equal(toggleButton().props['aria-checked'], true)
+  assert.equal(composerQuotas().length, 2)
+})

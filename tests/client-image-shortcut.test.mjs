@@ -162,3 +162,20 @@ test('an older image-status response cannot restore a button and balance hidden 
   assert.equal(fx.rendered(), null)
   assert.equal(fx.timers.size, 0)
 })
+
+test('turning off showComposerBalance hides the image balance and stops its timer while keeping Create image usable', async t => {
+  const fx = fixture({ status: { ...enabled(), showComposerBalance: false } })
+  t.after(() => fx.close())
+  await fx.mount()
+  assert.equal(fx.buttons().length, 1)
+  assert.equal(fx.amount().length, 0)
+  assert.equal(fx.timers.size, 0)
+  assert.equal(fx.calls.some(call => call.endpoint === 'images/balance'), false)
+  await act(async () => fx.buttons()[0].props.onClick())
+  assert.match(fx.drafts[0], /packycode_image_generate/u)
+
+  await fx.update({ ...enabled(), showComposerBalance: true })
+  assert.equal(fx.amount().length, 1)
+  assert.match(fx.amount()[0].children.join(''), /85\.21/u)
+  assert.equal(fx.timers.size, 1)
+})

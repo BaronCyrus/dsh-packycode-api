@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.3
+
+- **Toggle to hide composer balances.** A new **Show balance in composer** (`聊天框显示余额`) switch under **Settings → PackyCode → Accounts and keys** is on by default (`showComposerBalance: true`) and lets users hide remaining-balance figures in the chat composer while keeping full key balances visible in Settings.
+- **No background composer polling when hidden.** Turning the switch off immediately hides both the conversation balance and the image shortcut balance in the composer (leaving the **Create image** button and Claude CLI context-compaction status intact), clears composer refresh timers, and short-circuits composer balance RPC reads on the host without making gateway usage requests.
+- Validation, 2026-11-29: 620 tests, both rebuilt bundles and the versioned tarball. Automated coverage verifies the volatile `showComposerBalance` schema and controller, DSH 0.2/0.1.5 settings writability, host RPC short-circuiting, hot-install RPC registration, and built client bundle rendering across Settings and the composer.
+
 ## 1.5.2
 
 - **Upstream mid-stream interruptions now trigger automatic retries.** When PackyCode's gateway loses its upstream connection after already answering HTTP 200 (such as peak-hour GPT Responses drops relayed as `Upstream response stream was interrupted`), the error arrives inside the SSE stream with no HTTP status code, so DSH's `pi-ai` classifier previously filed it as a non-retryable `PI_AI_ERROR` and ended the turn immediately with zero retries. The route now classifies upstream stream-interruption messages as `TRANSPORT` (and the GPT web search backend resends on the same key), so the route's retry policy re-runs the failed step without disabling or rotating a healthy key.

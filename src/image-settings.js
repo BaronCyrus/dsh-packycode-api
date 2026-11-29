@@ -30,6 +30,7 @@ export function createImageController({ ring, balance, groups, readPreference, w
   }
   const status = async () => ({
     ...preference(),
+    showComposerBalance: fieldValue(readPreference()?.showComposerBalance) !== false,
     ...(await ring.list()),
     writable: isWritable() === true,
     available: mounted !== undefined,

@@ -37,7 +37,7 @@ const keyId = payload => String(payload?.id ?? '')
  *   web search controller (without one, its endpoints refuse).
  * @returns a handler for `connection.rpc.handle(CHANNEL, handler)`.
  */
-export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, images, imageOriginals, diagnostics }) {
+export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, images, imageOriginals, diagnostics }) {
   const need = (service, message) => {
     if (service === undefined) throw new Error(message)
     return service
@@ -49,6 +49,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
   const groupReader = () => need(groups, 'PackyCode key groups are unavailable in this runtime')
   const models = () => need(modelSelection, 'PackyCode model selection is unavailable in this runtime')
   const route = () => need(routeSettings, 'PackyCode route settings are unavailable in this runtime')
+  const composer = () => need(composerSettings, 'PackyCode composer settings are unavailable in this runtime')
   const imageSupport = () => need(images, 'PackyCode images are unavailable in this runtime')
   const originals = () => need(imageOriginals, 'PackyCode original images are unavailable in this runtime')
   const diagnosis = () => need(diagnostics, 'PackyCode diagnostics are unavailable in this runtime')
@@ -58,6 +59,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
     hosts: hosts(),
     writable: preference.writable === true,
     defaults: { apiHost: DEFAULT_API_HOST, statusHost: DEFAULT_STATUS_HOST },
+    ...(composerSettings === undefined ? {} : { composerBalance: composerSettings.status() }),
   })
 
   /** The composer's estimate uses only public key records and the request chooser's coverage rule. */
@@ -91,6 +93,10 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
   const endpoints = {
     status: () => status(),
     balance: async (payload, signal) => {
+      const showComposerBalance = composerSettings?.read?.()?.showComposerBalance !== false
+      if (payload?.composer === true && !showComposerBalance) {
+        return { showComposerBalance: false }
+      }
       const model = payload?.model
       const [value, selection] = await Promise.all([
         balance.read({ force: payload?.force === true, signal }),
@@ -99,7 +105,11 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
           ...(typeof model === 'string' && model ? { selection: await previewSelection(state, model, signal) } : {}),
         })),
       ])
-      return { ...value, ...selection }
+      return {
+        ...value,
+        ...selection,
+        ...(composerSettings === undefined ? {} : { showComposerBalance }),
+      }
     },
     'conversation/activity': payload => conversationActivity?.(payload?.sessionId, payload?.model) ?? {},
     groups: async payload => {
@@ -149,6 +159,8 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
       ...(payload?.maxRetries === undefined ? {} : { maxRetries: payload.maxRetries }),
       ...(payload?.streamIdleTimeoutMs === undefined ? {} : { streamIdleTimeoutMs: payload.streamIdleTimeoutMs }),
     }),
+    'composer/status': () => composer().status(),
+    'composer/update': payload => composer().update({ showComposerBalance: payload?.showComposerBalance }),
     'images/status': () => imageSupport().status(),
     'images/balance': (payload, signal) => imageSupport().readBalance({ force: payload?.force === true, signal }),
     'images/groups': (payload, signal) => imageSupport().readGroups({ force: payload?.force === true, signal }),

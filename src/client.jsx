@@ -97,6 +97,22 @@ function Button({ variant, size, children, ...rest }) {
   return <button type="button" className="pkc-btn" data-variant={variant} data-size={size} {...rest}>{children}</button>
 }
 
+function Toggle({ checked, disabled, onChange, ...rest }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="pkc-switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!checked)}
+      {...rest}
+    >
+      <span className="pkc-switch-thumb" />
+    </button>
+  )
+}
+
 function Segmented({ label, options, value, disabled, onChange }) {
   return (
     <div className="pkc-seg" role="radiogroup" aria-label={label}>
@@ -282,6 +298,30 @@ function AccountsCard({ call, t }) {
   }
 
   const rename = useKeyRename(({ id, label }) => mutate('keys/rename', { id, label }))
+  const composerBalanceLabelId = react.useId()
+  const composerBalance = status?.composerBalance
+  const showComposerBalance = composerBalance === undefined ? true : composerBalance.showComposerBalance !== false
+  const composerWritable = status === undefined
+    ? false
+    : composerBalance === undefined
+      ? status.writable === true
+      : composerBalance.writable === true
+
+  const toggleComposerBalance = next => {
+    if (busy || !composerWritable) return
+    setBusy(true)
+    setError(undefined)
+    return call('composer/update', { showComposerBalance: next })
+      .then(
+        value => {
+          setStatus(current => (current === undefined ? current : { ...current, composerBalance: value }))
+          window.dispatchEvent(new Event('packycode-composer-updated'))
+          window.dispatchEvent(new Event('packycode-images-updated'))
+        },
+        failure => setError({ kind: 'save', message: clearMessage(failure) }),
+      )
+      .finally(() => setBusy(false))
+  }
 
   const keys = status?.keys ?? []
   const rows = balance?.keys ?? []
@@ -345,6 +385,18 @@ function AccountsCard({ call, t }) {
           <Button type="submit" variant="primary" size="md" disabled={busy || draft.key.trim() === ''}>{t('add')}</Button>
         </div>
       </form>
+      <div className="pkc-toggle-row">
+        <div className="pkc-toggle-copy">
+          <span className="pkc-label" id={composerBalanceLabelId}>{t('composerBalanceToggle')}</span>
+          <p className="pkc-note">{t('composerBalanceHint')}</p>
+        </div>
+        <Toggle
+          checked={showComposerBalance}
+          disabled={busy || !composerWritable}
+          aria-labelledby={composerBalanceLabelId}
+          onChange={toggleComposerBalance}
+        />
+      </div>
       {status !== undefined && status.writable !== true && <p className="pkc-note">{t('notWritable')}</p>}
       {error !== undefined && <p className="pkc-error" role="alert">{`${t(error.kind === 'save' ? 'saveError' : 'error')}: ${error.message}`}</p>}
       <details className="pkc-advanced">
@@ -1151,25 +1203,51 @@ function PackyCodeComposerQuota({ rpc, t, directory, sessionId, session }) {
     }
     let live = true
     let pending = false
-    // Hovering the figure asks for the host's cached balance as well; one read at a time.
-    const tick = () => {
-      if (pending) return
+    let generation = 0
+    let timer
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer)
+        timer = undefined
+      }
+    }
+    const ensureTimer = () => {
+      if (timer === undefined) {
+        timer = window.setInterval(() => tick(false), REFRESH_MS)
+      }
+    }
+    // Hovering the figure asks for the host's cached balance as well; one read at a time unless preference changed.
+    const tick = (forceCheck = false) => {
+      if (pending && !forceCheck) return
+      const current = ++generation
       pending = true
-      call('balance', model === undefined ? {} : { model }).then(value => {
-        if (live) setBalance({ ...value, model })
+      const payload = model === undefined ? { composer: true } : { model, composer: true }
+      call('balance', payload).then(value => {
+        if (!live || current !== generation) return
+        if (value?.showComposerBalance === false) {
+          stopTimer()
+          setBalance(undefined)
+          return
+        }
+        ensureTimer()
+        setBalance({ ...value, model })
       }).catch(() => {
-        if (live) setBalance(undefined)
+        if (live && current === generation) setBalance(undefined)
       }).finally(() => {
-        pending = false
+        if (current === generation) pending = false
       })
     }
-    refresh.current = tick
-    tick()
-    const timer = window.setInterval(tick, REFRESH_MS)
+    const onComposerUpdated = () => tick(true)
+    refresh.current = () => tick(false)
+    ensureTimer()
+    tick(true)
+    window.addEventListener('packycode-composer-updated', onComposerUpdated)
     return () => {
       live = false
+      generation += 1
       refresh.current = () => {}
-      window.clearInterval(timer)
+      stopTimer()
+      window.removeEventListener('packycode-composer-updated', onComposerUpdated)
     }
   }, [call, enabled, model, running])
 
