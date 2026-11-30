@@ -15,6 +15,7 @@ import { PACKYCODE_MODELS } from './catalog.js'
 import { createClaudeApi } from './claude-api.js'
 import { DEFAULT_API_HOST, DISPLAY_NAME, PROVIDER } from './constants.js'
 import { createGeminiApi } from './gemini-api.js'
+import { isGptResponsesModel, withGptFastModeOptions } from './gpt-fast-mode.js'
 import { HY4_MODEL_ID, withHy4Identity } from './hy4-identity.js'
 import { redactSecrets } from './secret-redactor.js'
 import {
@@ -67,9 +68,11 @@ function keyRingAuth() {
 /**
  * Build the route's pi-ai provider (unguarded; the plugin wraps its streams).
  * @param options - `claudeCli`, the Claude Code CLI transport selector for
- *   keys whose Claude group only serves the official client.
+ *   keys whose Claude group only serves the official client; `gptFastMode`,
+ *   a boolean or predicate returning whether a GPT Responses request should
+ *   send `service_tier: "priority"`.
  */
-export function createPackyCodeProvider({ claudeCli } = {}) {
+export function createPackyCodeProvider({ claudeCli, gptFastMode } = {}) {
   const provider = createProvider({
     id: PROVIDER,
     name: DISPLAY_NAME,
@@ -88,11 +91,14 @@ export function createPackyCodeProvider({ claudeCli } = {}) {
   // pi-ai's public cacheRetention option omits this field without changing
   // the model, protocol, reasoning, session headers, or credential source.
   // Hy4 is also told who made it: DSH's system prompt names only the harness.
+  // GPT models optionally send `service_tier: "priority"` when Fast mode is on.
   const requestOptions = (model, options) => {
     const cached = model.api === 'openai-responses' && !model.id.startsWith('gpt-')
       ? { ...options, cacheRetention: 'none' }
       : options
-    return model.id === HY4_MODEL_ID ? withHy4Identity(cached) : cached
+    if (model.id === HY4_MODEL_ID) return withHy4Identity(cached)
+    const fast = typeof gptFastMode === 'function' ? gptFastMode(model, options) === true : gptFastMode === true
+    return fast && isGptResponsesModel(model) ? withGptFastModeOptions(cached) : cached
   }
   return Object.freeze({
     ...provider,

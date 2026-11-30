@@ -28,7 +28,7 @@ const BASH = Object.freeze({
 })
 
 /** The route over one fixture key, with every request body it sends. */
-async function route(t) {
+async function route(t, { getGptFastMode } = {}) {
   const bodies = []
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     bodies.push(JSON.parse(await new Request(input, init).text()))
@@ -39,6 +39,7 @@ async function route(t) {
   const adapter = createRouteAdapter({
     ring,
     keys: { active: () => ring.activeKey(), forRequest: (_model, key) => key, onKeyFailure: () => assert.fail('no key failure here') },
+    getGptFastMode,
   })
   const send = async (model, options) => {
     const prepared = await adapter.prepareCall('packycode', model)
@@ -51,7 +52,7 @@ async function route(t) {
     assert.equal(finish.kind, 'stop', model)
     return bodies.at(-1)
   }
-  return { bodies, send }
+  return { adapter, bodies, send }
 }
 
 test('GPT-6.1 Terra takes each documented effort through the route, and off as effort none', async t => {
@@ -94,4 +95,51 @@ test('GPT sends DSH\'s tools with strict false, so the model may leave the sandb
     assert.equal(Object.hasOwn(tool, 'strict'), false, model)
     assert.deepEqual(tool.parameters, BASH.parameters, model)
   }
+})
+
+test('GPT Fast mode sends service_tier priority only for GPT chat turns, and switches immediately on the next request', async t => {
+  let fast = false
+  const { adapter, bodies, send } = await route(t, { getGptFastMode: () => fast })
+  const gptModels = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']
+  const otherResponsesModels = ['deepseek-flash', 'deepseek-v4-pro', 'grok-4.7', 'hy4']
+
+  // Off by default: no service_tier on any model.
+  for (const model of gptModels) {
+    const body = await send(model, { reasoningEffort: 'high' })
+    assert.equal(Object.hasOwn(body, 'service_tier'), false, `${model} off`)
+  }
+
+  // Turn on: all three GPT models send service_tier: "priority" while keeping prompt_cache_key and strict: false.
+  fast = true
+  for (const model of gptModels) {
+    const body = await send(model, { reasoningEffort: 'high', tools: [BASH] })
+    assert.equal(body.service_tier, 'priority', `${model} on`)
+    assert.equal(body.prompt_cache_key, `${model}-session`, `${model} cache key`)
+    assert.equal(body.tools[0].strict, false, `${model} strict`)
+  }
+
+  // Non-GPT Responses models never receive service_tier, even when GPT Fast mode is on.
+  for (const model of otherResponsesModels) {
+    const body = await send(model, { reasoningEffort: 'high' })
+    assert.equal(Object.hasOwn(body, 'service_tier'), false, `${model} must stay standard`)
+  }
+
+  // Background session titles skip Fast mode even on GPT models (including Astra → Sol title redirection).
+  for (const model of gptModels) {
+    const body = await send(model, { reasoningEffort: 'low', purpose: 'session-title' })
+    assert.equal(Object.hasOwn(body, 'service_tier'), false, `${model} session-title`)
+  }
+
+  // Toggling off takes effect immediately even on an already-prepared call.
+  const prepared = await adapter.prepareCall('packycode', 'gpt-6.2-sol')
+  const runPrepared = async () => {
+    for await (const _chunk of prepared.stream({
+      provider: 'packycode', model: 'gpt-6.2-sol', sessionId: 'prepared-session', reasoningEffort: 'low',
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'ok' }], source: { kind: 'user' } })],
+    })) { /* drain */ }
+    return bodies.at(-1)
+  }
+  assert.equal((await runPrepared()).service_tier, 'priority')
+  fast = false
+  assert.equal(Object.hasOwn(await runPrepared(), 'service_tier'), false)
 })

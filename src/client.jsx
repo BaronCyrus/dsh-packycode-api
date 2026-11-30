@@ -68,6 +68,83 @@ function clearMessage(error) {
   return text.length > 200 ? text.slice(0, 200) : text
 }
 
+const isGptModel = id => typeof id === 'string' && id.startsWith('gpt-') && !id.startsWith('gpt-image-')
+
+function notifyWindow(name) {
+  if (typeof window.dispatchEvent !== 'function') return
+  window.dispatchEvent(typeof Event === 'function' ? new Event(name) : { type: name })
+}
+
+/** Last host-confirmed GPT settings snapshot per RPC instance, avoiding flicker when reopening the model menu. */
+const gptStateCache = new WeakMap()
+
+function useGptFastState(rpc, enabled = true) {
+  const call = useCaller(rpc)
+  const [state, setState] = react.useState(() => (enabled ? gptStateCache.get(rpc) : undefined))
+  const [unavailable, setUnavailable] = react.useState(false)
+  const [busy, setBusy] = react.useState(false)
+  const [error, setError] = react.useState()
+  const generation = react.useRef(0)
+
+  react.useEffect(() => {
+    if (!enabled) {
+      generation.current += 1
+      setState(undefined)
+      setUnavailable(false)
+      setError(undefined)
+      return undefined
+    }
+    let live = true
+    setState(gptStateCache.get(rpc))
+    const read = () => {
+      const current = ++generation.current
+      call('gpt/status').then(value => {
+        gptStateCache.set(rpc, value)
+        if (live && generation.current === current) {
+          setUnavailable(false)
+          setState(value)
+        }
+      }).catch(() => {
+        if (live && generation.current === current) {
+          setState(undefined)
+          setUnavailable(true)
+        }
+      })
+    }
+    read()
+    window.addEventListener('packycode-gpt-updated', read)
+    return () => {
+      live = false
+      generation.current += 1
+      window.removeEventListener('packycode-gpt-updated', read)
+    }
+  }, [call, rpc, enabled])
+
+  const update = (next, onFailure) => {
+    if (busy || state?.writable !== true) return
+    const current = ++generation.current
+    setBusy(true)
+    setError(undefined)
+    call('gpt/update', { gptFastMode: next })
+      .then(value => {
+        gptStateCache.set(rpc, value)
+        if (generation.current !== current) return
+        setState(value)
+        notifyWindow('packycode-gpt-updated')
+      })
+      .catch(failure => {
+        const message = clearMessage(failure)
+        if (generation.current === current) {
+          if (typeof onFailure === 'function') onFailure(message)
+          else setError(message)
+        }
+      })
+      .finally(() => setBusy(false))
+  }
+
+  return { state, unavailable, busy, error, update }
+}
+
 /** Which catalog families a key reaches, from its per-model coverage. */
 function reachOf(coverage) {
   return MODEL_FAMILIES.flatMap(([name, models]) => {
@@ -97,12 +174,12 @@ function Button({ variant, size, children, ...rest }) {
   return <button type="button" className="pkc-btn" data-variant={variant} data-size={size} {...rest}>{children}</button>
 }
 
-function Toggle({ checked, disabled, onChange, ...rest }) {
+function Toggle({ checked, disabled, className, onChange, ...rest }) {
   return (
     <button
       type="button"
       role="switch"
-      className="pkc-switch"
+      className={className ? `pkc-switch ${className}` : 'pkc-switch'}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => !disabled && onChange(!checked)}
@@ -428,10 +505,12 @@ function AccountsCard({ call, t }) {
 
 // ── model visibility ────────────────────────────────────────────────────────
 
-function ModelsCard({ call, t }) {
+function ModelsCard({ call, rpc, t }) {
   const [state, setState] = react.useState()
   const [busy, setBusy] = react.useState(false)
   const [error, setError] = react.useState()
+  const { state: gptState, busy: gptBusy, error: gptError, update: updateGptFast } = useGptFastState(rpc, true)
+  const gptFastLabelId = react.useId()
 
   react.useEffect(() => {
     let live = true
@@ -454,6 +533,12 @@ function ModelsCard({ call, t }) {
       .then(setState)
       .catch(failure => setError(clearMessage(failure)))
       .finally(() => setBusy(false))
+  }
+
+  const gptFastMode = gptState?.gptFastMode === true
+  const gptDisabled = gptBusy || gptState?.writable !== true
+  const toggleGptFast = next => {
+    if (!gptDisabled) updateGptFast(next)
   }
 
   return (
@@ -482,6 +567,21 @@ function ModelsCard({ call, t }) {
           {state.writable !== true && <p className="pkc-note">{t('searchNotWritable')}</p>}
         </>
       )}
+      {gptState !== undefined && (
+        <div className="pkc-toggle-row">
+          <div className="pkc-toggle-copy">
+            <span className="pkc-label" id={gptFastLabelId}>{t('gptFastToggle')}</span>
+            <p className="pkc-note">{t('gptFastHint')}</p>
+          </div>
+          <Toggle
+            checked={gptFastMode}
+            disabled={gptDisabled}
+            aria-labelledby={gptFastLabelId}
+            onChange={toggleGptFast}
+          />
+        </div>
+      )}
+      {gptError !== undefined && <p className="pkc-error" role="alert">{`${t('gptFastFailed')}: ${gptError}`}</p>}
       {error !== undefined && <p className="pkc-error" role="alert">{`${t('modelsFailed')}: ${error}`}</p>}
     </Card>
   )
@@ -1164,7 +1264,7 @@ function PackyCodeSection({ rpc, t }) {
       <AccountsCard call={call} t={t} />
       <PackyCodeImagesCard call={call} t={t} />
       <ClaudeCliCard call={call} t={t} />
-      <ModelsCard call={call} t={t} />
+      <ModelsCard call={call} rpc={rpc} t={t} />
       <SearchCard call={call} t={t} />
       <AutoReviewCard call={call} t={t} />
       <AdvancedCard call={call} t={t} />
@@ -1297,6 +1397,115 @@ function PackyCodeComposerQuota({ rpc, t, directory, sessionId, session }) {
   </>
 }
 
+function MenuInfoTip({ label, description }) {
+  const buttonRef = react.useRef(null)
+  const tipId = react.useId()
+  const [hovered, setHovered] = react.useState(false)
+  const [focused, setFocused] = react.useState(false)
+  const [pinned, setPinned] = react.useState(false)
+  const open = hovered || focused || pinned
+
+  react.useEffect(() => {
+    if (!pinned || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+    const dismiss = event => {
+      if (buttonRef.current?.contains(event.target) === true) return
+      setPinned(false)
+    }
+    document.addEventListener('mousedown', dismiss)
+    return () => document.removeEventListener('mousedown', dismiss)
+  }, [pinned])
+
+  react.useEffect(() => {
+    if (!open) return undefined
+    const trigger = buttonRef.current
+    if (typeof document === 'undefined' || !document.body || typeof trigger?.getBoundingClientRect !== 'function') {
+      return undefined
+    }
+    const tip = document.createElement('div')
+    tip.id = tipId
+    tip.className = 'pkc-menu-tooltip'
+    tip.setAttribute('role', 'tooltip')
+    tip.textContent = description
+    tip.style.visibility = 'hidden'
+    document.body.append(tip)
+
+    const rect = trigger.getBoundingClientRect()
+    const tipRect = tip.getBoundingClientRect()
+    const margin = 12
+    const gap = 8
+    const vw = typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 1024
+    const vh = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 768
+    const width = tipRect.width || 240
+    const height = tipRect.height || 40
+    const left = Math.max(margin, Math.min(vw - width - margin, rect.left + rect.width / 2 - width / 2))
+    const top = rect.top - height - gap >= margin ? rect.top - height - gap : Math.min(vh - height - margin, rect.bottom + gap)
+    tip.style.left = `${Math.round(left)}px`
+    tip.style.top = `${Math.round(top)}px`
+    tip.style.visibility = 'visible'
+    return () => tip.remove()
+  }, [open, tipId, description])
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className="pkc-menu-info"
+      aria-label={label}
+      aria-describedby={open ? tipId : undefined}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => { setFocused(false); setPinned(false) }}
+      onClick={event => {
+        event?.stopPropagation?.()
+        setPinned(value => !value)
+      }}
+    >
+      <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <circle cx="7" cy="7" r="6" stroke="currentColor" strokeWidth="1.2" />
+        <path d="M7 6.3v3.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        <circle cx="7" cy="4.2" r="0.75" fill="currentColor" />
+      </svg>
+    </button>
+  )
+}
+
+function PackyCodeGptFastOption({ rpc, t, directory, locked, reportFailure }) {
+  const snapshot = react.useSyncExternalStore(
+    listener => directory.subscribe(listener),
+    () => directory.getSnapshot(),
+  )
+  const enabled = snapshot?.current?.provider === PROVIDER && isGptModel(snapshot?.current?.model)
+  const { state, unavailable, busy, error, update } = useGptFastState(rpc, enabled)
+
+  if (!enabled || unavailable) return null
+  const fast = state?.gptFastMode === true
+  const disabled = locked === true || busy || state?.writable !== true
+  const label = t('gptFastMenuLabel')
+  const onToggle = next => {
+    if (disabled) return
+    update(next, typeof reportFailure === 'function' ? message => reportFailure(`${t('gptFastFailed')}: ${message}`) : undefined)
+  }
+  return (
+    <>
+      <div className="pkc-menu-option">
+        <span className="pkc-menu-option-label">
+          <span>{label}</span>
+          <MenuInfoTip label={t('gptFastMenuInfoLabel')} description={t('gptFastMenuDescription')} />
+        </span>
+        <Toggle
+          className="pkc-menu-toggle"
+          checked={fast}
+          disabled={disabled}
+          aria-label={label}
+          onChange={onToggle}
+        />
+      </div>
+      {error !== undefined && <p className="pkc-error pkc-menu-error" role="alert">{`${t('gptFastFailed')}: ${error}`}</p>}
+    </>
+  )
+}
+
 export const inject = ['slots', 'locale', 'connection', 'modelDirectories']
 
 export function apply(ctx) {
@@ -1331,6 +1540,17 @@ export function apply(ctx) {
     locale: NS,
     inject: () => ({ rpc: connection.rpc, t }),
   }, PackyCodeSection))
+  ctx.slots.inject('conversation.input.model.options', () => ctx.slots.register({
+    name: 'conversation.input.model.options',
+    id: 'packycode-gpt-fast',
+    order: 10,
+    locale: NS,
+    inject: sessionId => ({
+      rpc: connection.rpc,
+      t,
+      directory: ctx.modelDirectories.directoryFor(sessionId).store,
+    }),
+  }, PackyCodeGptFastOption))
   ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
     name: 'conversation.input.right',
     id: 'packycode-api-balance',

@@ -187,8 +187,12 @@ function workingDirectoryOf(resolveWorkingDirectory, sessionId) {
  *   optional Claude Code CLI transport selector.
  * @returns a `PiAiAdapter` serving the `packycode` route.
  */
-export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, claudeCli }) {
-  const raw = createPackyCodeProvider({ claudeCli })
+export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, claudeCli }) {
+  const raw = createPackyCodeProvider({
+    claudeCli,
+    // Session titles run in the background; leave them at standard pricing.
+    gptFastMode: () => getGptFastMode?.() === true && currentRequest()?.purpose !== 'session-title',
+  })
   /**
    * The gateway's Codex-group check refuses a Responses request that carries
    * no `prompt_cache_key` with a 403, which pi-ai derives from the session id.

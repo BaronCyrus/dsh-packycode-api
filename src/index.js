@@ -51,6 +51,10 @@ import { currentRequest } from './request-context.js'
 import { createNetworkLog } from './network.js'
 import { createPackyCodePluginManager } from './plugin-version.js'
 import { createComposerSettingsController, DEFAULT_SHOW_COMPOSER_BALANCE } from './composer-settings.js'
+import {
+  createGptSettingsController,
+  DEFAULT_GPT_FAST_MODE,
+} from './gpt-fast-mode.js'
 import { connectSettings, fieldValue, live, unwritable } from './preferences.js'
 import { createRouteAdapter } from './route.js'
 import {
@@ -112,6 +116,8 @@ export const Config = z.object({
   streamIdleTimeoutMs: live(z.number().step(1).min(MIN_STREAM_IDLE_TIMEOUT_MS).max(MAX_STREAM_IDLE_TIMEOUT_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS)),
   /** Whether the chat composer displays PackyCode remaining balances; on by default. */
   showComposerBalance: live(z.boolean().default(DEFAULT_SHOW_COMPOSER_BALANCE)),
+  /** Whether PackyCode GPT Responses requests enable Fast mode (`service_tier: "priority"`); off by default. */
+  gptFastMode: live(z.boolean().default(DEFAULT_GPT_FAST_MODE)),
 })
 
 export function apply(ctx, config) {
@@ -135,6 +141,7 @@ export function apply(ctx, config) {
     maxRetries: fieldValue(config?.maxRetries),
     streamIdleTimeoutMs: fieldValue(config?.streamIdleTimeoutMs),
     showComposerBalance: fieldValue(config?.showComposerBalance),
+    gptFastMode: fieldValue(config?.gptFastMode),
   })
   const hosts = () => {
     const current = source() ?? {}
@@ -195,6 +202,7 @@ export function apply(ctx, config) {
   const modelPreference = { writable: false, set: undefined }
   const routePreference = { writable: false, set: undefined }
   const composerPreference = { writable: false, set: undefined }
+  const gptPreference = { writable: false, set: undefined }
   let refreshModels = () => {}
   const modelSelection = createModelSelectionController({
     readPreference: () => source() ?? {},
@@ -212,6 +220,11 @@ export function apply(ctx, config) {
     readPreference: () => source() ?? {},
     writePreference: patch => composerPreference.set(patch),
     isWritable: () => composerPreference.writable === true && typeof composerPreference.set === 'function',
+  })
+  const gptSettings = createGptSettingsController({
+    readPreference: () => source() ?? {},
+    writePreference: patch => gptPreference.set(patch),
+    isWritable: () => gptPreference.writable === true && typeof gptPreference.set === 'function',
   })
 
   // ── the Claude Code CLI transport ─────────────────────────────────────────
@@ -338,6 +351,7 @@ export function apply(ctx, config) {
     ring, keys, fallbackSessionId, resolveAttachments: attachments,
     isModelVisible: modelSelection.isVisible,
     getRouteSettings: routeSettings.read,
+    getGptFastMode: () => gptSettings.read().gptFastMode,
     claudeCli: Object.freeze({
       followsGroups: () => true,
       choose: ({ apiKey, model }) => {
@@ -467,6 +481,7 @@ export function apply(ctx, config) {
     modelPreference,
     routePreference,
     composerPreference,
+    gptPreference,
     imagePreference,
     autoReviewPreference,
   }))
@@ -535,6 +550,7 @@ export function apply(ctx, config) {
     modelSelection,
     routeSettings,
     composerSettings,
+    gptSettings,
     images,
     imageOriginals: createImageOriginalReader({
       imageDirectory: join(dshHome, 'packycode-api', 'images'),
@@ -672,6 +688,16 @@ export {
   DEFAULT_SHOW_COMPOSER_BALANCE,
   readComposerSettings,
 } from './composer-settings.js'
+export {
+  createGptSettingsController,
+  DEFAULT_GPT_FAST_MODE,
+  GPT_FAST_SERVICE_TIER,
+  isGptResponsesModel,
+  readGptFastMode,
+  readGptSettings,
+  withGptFastMode,
+  withGptFastModeOptions,
+} from './gpt-fast-mode.js'
 export { createPackyCodeRpc } from './rpc.js'
 export {
   buildSearchRequest,

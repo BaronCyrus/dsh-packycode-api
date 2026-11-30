@@ -113,11 +113,12 @@ export const STYLE = `
 .pkc-add{display:flex;flex-direction:column;gap:8px;padding-top:14px;border-top:.5px solid var(--dsw-alias-border-l2)}
 .pkc-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:14px;border-top:.5px solid var(--dsw-alias-border-l2)}
 .pkc-toggle-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
-.pkc-switch{box-sizing:border-box;position:relative;display:inline-flex;flex:none;align-items:center;width:36px;height:20px;padding:2px;border:.5px solid var(--dsw-alias-border-l3);border-radius:999px;background:var(--dsw-alias-interactive-bg-active);cursor:pointer;transition:background-color .15s,border-color .15s}
-.pkc-switch[aria-checked=true]{border-color:transparent;background:var(--dsw-alias-state-business-primary,#3964fe)}
-.pkc-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#3964fe);outline-offset:2px}
-.pkc-switch:disabled{opacity:.45;cursor:not-allowed}
-.pkc-switch-thumb{width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:var(--dsw-shadow-lv1,0 1px 2px rgba(0,0,0,.2));transition:transform .15s}
+.pkc-switch{box-sizing:border-box;position:relative;display:inline-flex;flex:0 0 auto;align-items:center;width:36px;height:20px;padding:2px;border:0;border-radius:999px;background:var(--dsw-alias-border-l3,var(--dsw-alias-interactive-bg-active));cursor:pointer;transition:background-color .15s}
+.pkc-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary,var(--dsw-alias-state-business-primary,#3964fe))}
+.pkc-switch:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964fe));outline-offset:2px}
+.pkc-switch:disabled{opacity:.5;cursor:default}
+.pkc-switch-thumb{display:block;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary-foreground,#fff);transition:transform .12s ease}
+.pkc-switch[aria-checked=false]>.pkc-switch-thumb{background:var(--dsw-alias-switch-thumb,#fff)}
 .pkc-switch[aria-checked=true]>.pkc-switch-thumb{transform:translateX(16px)}
 
 .pkc-models{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0;padding:0;min-width:0;border:0}
@@ -156,6 +157,16 @@ export const STYLE = `
 .pkc-number{flex:none;width:160px}
 
 .pkc-composer{display:inline-flex;flex:0 0 auto;align-items:center;box-sizing:border-box;height:28px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:500;line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
+.pkc-menu-option{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:34px;padding:0 8px;border-radius:var(--dsw-radius-md,12px);color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}
+.pkc-menu-option-label{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.pkc-menu-info{position:relative;z-index:1;display:inline-flex;flex:none;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-caption);cursor:pointer}
+.pkc-menu-info:hover,.pkc-menu-info:focus-visible{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);outline:none}
+.pkc-menu-option .pkc-menu-toggle{position:static}
+.pkc-menu-toggle::after{content:"";position:absolute;inset:0;border-radius:var(--dsw-radius-md,12px)}
+.pkc-menu-option:has(.pkc-menu-toggle:focus-visible){background:var(--dsw-alias-interactive-bg-hover)}
+@media (hover:hover){.pkc-menu-option:has(.pkc-menu-toggle:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
+.pkc-menu-tooltip{position:fixed;z-index:1200;box-sizing:border-box;width:max-content;max-width:min(300px,calc(100vw - 24px));padding:6px 10px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-tooltip-bg,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-tooltip-label,var(--dsw-alias-label-primary));box-shadow:var(--dsw-shadow-lv1);font-size:12px;line-height:18px;white-space:pre-line;overflow-wrap:break-word;pointer-events:none}
+.pkc-menu-error{padding:2px 8px 4px}
 
 @media (max-width:640px){
   .pkc-setting{grid-template-columns:1fr}

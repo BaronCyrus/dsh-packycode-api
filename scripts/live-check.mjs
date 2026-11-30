@@ -15,10 +15,12 @@
  * It prints no key material, only a masked tail. Run it from the repository
  * root after `pnpm run build`:
  *
- *   node scripts/live-check.mjs [--with-search] [--with-vision] [--key-label LABEL] [--model MODEL]
+ *   node scripts/live-check.mjs [--with-search] [--with-vision] [--with-gpt-fast] [--key-label LABEL] [--model MODEL]
  *
  * `--with-search` runs one web search per backend, spending more quota
  * than the default run.
+ * `--with-gpt-fast` runs one GPT fast-mode (`service_tier: "priority"`) turn
+ * per GPT model (or the selected `--model`) through the built route adapter.
  * `--model` limits the run to one HTTP model, its balance/groups and optional
  * vision checks, skipping unrelated rotation/search/RPC checks.
  * `--with-vision` checks DeepSeek Flash (or the selected HTTP model, which must
@@ -40,6 +42,8 @@ import {
   AUTO_REVIEW_JEV,
   createAutoReviewController,
   createJevReviewer,
+  GPT_FAST_SERVICE_TIER,
+  isGptResponsesModel,
   PACKYCODE_MODEL_IDS,
   PACKYCODE_MODELS,
   PackyCodeKeyRing,
@@ -92,12 +96,12 @@ const NO_GROUPS = Object.freeze({
 })
 
 /** The plugin's composition, around one ring. */
-async function routeWith(entries, { groupReader, resolveAttachments } = {}) {
+async function routeWith(entries, { groupReader, resolveAttachments, getGptFastMode } = {}) {
   const ring = new PackyCodeKeyRing(fakeCredentials())
   for (const [key, label] of entries) await ring.add(key, label)
   const groups = groupReader ?? createGroupReader({ listKeys: () => ring.secrets(), getHosts: () => HOSTS })
   const keys = createKeyChooser({ ring, groups, logger })
-  const adapter = createRouteAdapter({ ring, keys, fallbackSessionId: SESSION_ID, resolveAttachments })
+  const adapter = createRouteAdapter({ ring, keys, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode })
   return { ring, groups, keys, adapter }
 }
 
@@ -149,7 +153,24 @@ async function main() {
   const mask = text => String(text).split(key).join(`…${key.slice(-4)}`)
   console.log(`stored key: …${key.slice(-4)} (${key.length} chars)\n`)
   let visionFixture
-  const route = await routeWith([[key, 'live-check']], { resolveAttachments: () => visionFixture?.attachments })
+  let gptFastMode = false
+  const route = await routeWith([[key, 'live-check']], {
+    resolveAttachments: () => visionFixture?.attachments,
+    getGptFastMode: () => gptFastMode,
+  })
+  const checkGptFast = async models => {
+    gptFastMode = true
+    try {
+      for (const id of models) {
+        const started = Date.now()
+        const result = await turn(route.adapter, id, 'Reply with exactly: ok', { reasoningEffort: 'low' })
+        console.log(`   ${id.padEnd(16)} (${GPT_FAST_SERVICE_TIER}, ${Date.now() - started}ms) ${mask(describe(result))}`)
+        if (result.finish?.kind !== 'stop') process.exitCode = 1
+      }
+    } finally {
+      gptFastMode = false
+    }
+  }
   const checkVision = async model => {
     const [reasoningEffort] = getSupportedThinkingLevels(PACKYCODE_MODELS.find(item => item.id === model))
     for (const color of ['red', 'blue']) {
@@ -189,8 +210,17 @@ async function main() {
     if (result.finish?.kind !== 'stop' || !valid) process.exitCode = 1
   }
   if (selectedModel !== undefined) {
+    if (process.argv.includes('--with-gpt-fast')) {
+      if (!isGptResponsesModel(selectedModel)) throw new Error(`--with-gpt-fast needs a GPT model; ${selectedModel} is not a GPT model`)
+      console.log('\n3b) GPT fast mode through the registered route')
+      await checkGptFast([selectedModel])
+    }
     if (process.argv.includes('--with-vision')) await checkVision(selectedModel)
     return
+  }
+  if (process.argv.includes('--with-gpt-fast')) {
+    console.log('\n3b) GPT fast mode through the registered route')
+    await checkGptFast(HTTP_MODELS.filter(isGptResponsesModel))
   }
 
   console.log('\n4) an invalid key in front of the real one')

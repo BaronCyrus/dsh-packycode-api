@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.4
+
+- **GPT Fast mode toggle in the chat model menu and Settings.** When any PackyCode GPT model (`gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`) is selected, the chat model-selector root menu now shows an **Enable Fast mode** (`启用 Fast 模式`) switch right below **Enable agent teamwork** via `conversation.input.model.options` (with `order: 10`), styled to match DSH's native toggle row and synced live with a **GPT Fast mode** switch at the bottom of **Settings → PackyCode → Visible models** (which also serves older DSH 0.2.0 / 0.2.1 hosts without that slot). Off by default (`gptFastMode: false`).
+- **Sends `service_tier: "priority"` on GPT Responses chat turns only.** When enabled, GPT Responses chat requests attach `service_tier: "priority"` (matching the official Codex CLI and PackyAPI's `service_tier` passthrough billing) on both `stream()` and `streamSimple()` paths (`pi-ai`'s `buildBaseOptions` drops `serviceTier` in `streamSimple`, so the provider also injects it through `onPayload` without mutating payloads or overriding an explicit tier). Changes are saved as a volatile profile preference via `gpt/status` and `gpt/update` and apply from the next request without restarting DSH; non-GPT models, session titles (`purpose: 'session-title'`), and web search are unaffected.
+- Validation, 2026-11-30:
+  - **Offline:** 633 tests, both rebuilt bundles, release-notes check, and the versioned tarball. Coverage verifies volatile `gptFastMode` schema and controller, `stream()` / `streamSimple()` payload injection, non-GPT and session-title exclusions, DSH 0.1 / 0.2 hot-update RPC routes, `SlotCore` ordering after `agent-team` (and dormancy on older hosts), and built client bundle sync across Settings and the model menu.
+  - **Live (`scripts/live-check.mjs --with-gpt-fast`, stored `codex` key):** `gpt-6.2-sol` and `gpt-6.2-astra` succeeded with `service_tier: "priority"` (`ok`); `gpt-6.1-terra` hit upstream concurrency 503 on both standard and `priority` (not HTTP 400, whereas `"fast"` returned HTTP 400 `Unsupported service_tier: fast`).
+
 ## 1.5.3
 
 - **Toggle to hide composer balances.** A new **Show balance in composer** (`聊天框显示余额`) switch under **Settings → PackyCode → Accounts and keys** is on by default (`showComposerBalance: true`) and lets users hide remaining-balance figures in the chat composer while keeping full key balances visible in Settings.

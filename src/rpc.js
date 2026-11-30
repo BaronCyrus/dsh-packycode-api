@@ -37,7 +37,7 @@ const keyId = payload => String(payload?.id ?? '')
  *   web search controller (without one, its endpoints refuse).
  * @returns a handler for `connection.rpc.handle(CHANNEL, handler)`.
  */
-export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, images, imageOriginals, diagnostics }) {
+export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
   const need = (service, message) => {
     if (service === undefined) throw new Error(message)
     return service
@@ -50,6 +50,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
   const models = () => need(modelSelection, 'PackyCode model selection is unavailable in this runtime')
   const route = () => need(routeSettings, 'PackyCode route settings are unavailable in this runtime')
   const composer = () => need(composerSettings, 'PackyCode composer settings are unavailable in this runtime')
+  const gpt = () => need(gptSettings, 'PackyCode GPT fast mode settings are unavailable in this runtime')
   const imageSupport = () => need(images, 'PackyCode images are unavailable in this runtime')
   const originals = () => need(imageOriginals, 'PackyCode original images are unavailable in this runtime')
   const diagnosis = () => need(diagnostics, 'PackyCode diagnostics are unavailable in this runtime')
@@ -161,6 +162,8 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
     }),
     'composer/status': () => composer().status(),
     'composer/update': payload => composer().update({ showComposerBalance: payload?.showComposerBalance }),
+    'gpt/status': () => gpt().status(),
+    'gpt/update': payload => gpt().update({ gptFastMode: payload?.gptFastMode }),
     'images/status': () => imageSupport().status(),
     'images/balance': (payload, signal) => imageSupport().readBalance({ force: payload?.force === true, signal }),
     'images/groups': (payload, signal) => imageSupport().readGroups({ force: payload?.force === true, signal }),
