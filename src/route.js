@@ -23,12 +23,28 @@ import { clarifyWorkingDirectory } from './working-directory.js'
  * Request-level bounds from the shipped pi-ai adapter: a bounded image payload
  * keeps a long session completing requests instead of being refused by a
  * gateway size cap.
+ *
+ * A route builds its resolved profile by hand, so the adapter applies no
+ * defaulting: every field it reads must be spelled here. DSH 0.2.3 split the
+ * old per-image cap into a hard cap (`maxImageBytes`) and a fixed divisor of
+ * the payload bound (`requestImageBudgetCount`); a profile that carries only
+ * the old names gets a NaN budget from the new adapter, and the attachment
+ * service then refuses the whole request before dispatch with "Image request
+ * maxImageBytes must be a positive integer". Both generations of the names stay
+ * so the route keeps working across the peer range, where the host ignores the
+ * fields it does not know.
  */
 const REQUEST_LIMITS = Object.freeze({
   streamIdleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   maxRequestImageBytes: 20 * 1024 * 1024,
+  // 20 keeps 768 KiB of that bound for one image; raise it to shrink images,
+  // lower it to carry more of them.
+  requestImageBudgetCount: 20,
   requestImagePixelBudget: 2048 * 2048,
+  // Per-image cap, before the payload bound is shared out: the name hosts up
+  // to 0.2.2 read, then the name 0.2.3 reads.
   requestImageMaxBytes: 1024 * 1024,
+  maxImageBytes: 1024 * 1024,
 })
 
 /** Models that use a smaller model from the same family for session titles. */
