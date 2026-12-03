@@ -1,6 +1,6 @@
 import * as react from 'react'
 
-import { quotaTotalUsd } from './totals.js'
+import { quotaSummary } from './totals.js'
 
 export const fill = (text, values) => text.replace(/\{(\w+)\}/gu, (match, name) => values[name] === undefined ? match : String(values[name]))
 
@@ -17,24 +17,34 @@ export function readTime(ms) {
 }
 
 const RESET_KEYS = { monthly: 'resetMonthly', weekly: 'resetWeekly', daily: 'resetDaily', never: 'resetNever' }
+const PERIOD_LIMIT_KEYS = { monthly: 'periodLimitMonthly', weekly: 'periodLimitWeekly', daily: 'periodLimitDaily' }
+
+function quotaLabels(quota, t) {
+  if (!quota.periodic) return { limit: t('accountLimit'), used: t('keyUsed') }
+  const limitKey = Object.hasOwn(PERIOD_LIMIT_KEYS, quota.period) ? PERIOD_LIMIT_KEYS[quota.period] : 'periodLimit'
+  return { limit: t(limitKey), used: t('keyCumulativeUsed') }
+}
 
 /** The same quota presentation for conversation and image credential records. */
 export function KeyBalance({ row, t }) {
   const usage = row?.usage
-  const totalUsd = quotaTotalUsd(usage)
-  const figures = [
-    usage?.unlimitedQuota === true
-      ? [t('keyRemaining'), t('keyUnlimited')]
-      : usage?.availableUsd === undefined ? undefined : [t('keyRemaining'), formatUsd(usage.availableUsd)],
-    usage?.usedUsd === undefined ? undefined : [t('keyUsed'), formatUsd(usage.usedUsd)],
-    totalUsd === undefined ? undefined : [t('accountLimit'), formatUsd(totalUsd)],
-  ].filter(Boolean)
+  const quota = quotaSummary(usage)
+  const labels = quotaLabels(quota, t)
+  const remainingFigure = usage?.unlimitedQuota === true
+    ? [t('keyRemaining'), t('keyUnlimited')]
+    : usage?.availableUsd === undefined ? undefined : [t('keyRemaining'), formatUsd(usage.availableUsd)]
+  const usedFigure = usage?.usedUsd === undefined ? undefined : [labels.used, formatUsd(usage.usedUsd)]
+  const limitFigure = quota.totalUsd === undefined ? undefined : [labels.limit, formatUsd(quota.totalUsd)]
+  const figures = (quota.periodic
+    ? [remainingFigure, limitFigure, usedFigure]
+    : [remainingFigure, usedFigure, limitFigure]).filter(Boolean)
+  const resetKey = typeof usage?.resetPeriod === 'string' ? usage.resetPeriod.trim().toLowerCase() : undefined
   const meta = [
     usage?.name === undefined ? t('keyNameUnknown') : `${t('keyName')} ${usage.name}`,
-    RESET_KEYS[usage?.resetPeriod] === undefined ? undefined : t(RESET_KEYS[usage.resetPeriod]),
+    resetKey !== undefined && Object.hasOwn(RESET_KEYS, resetKey) ? t(RESET_KEYS[resetKey]) : undefined,
   ].filter(Boolean).join(' · ')
-  const share = usage?.unlimitedQuota !== true && totalUsd > 0 && typeof usage.availableUsd === 'number'
-    ? Math.max(0, Math.min(1, usage.availableUsd / totalUsd)) : undefined
+  const share = usage?.unlimitedQuota !== true && quota.totalUsd > 0 && Number.isFinite(usage?.availableUsd)
+    ? Math.max(0, Math.min(1, usage.availableUsd / quota.totalUsd)) : undefined
   return <>
     <span className="pkc-meta">{meta}</span>
     {figures.length > 0 ? <div className="pkc-figures">
@@ -60,17 +70,20 @@ export function QuotaHover({ row, fetchedAt, loading = false, failed = false, em
   const tooltipId = react.useId()
   const usage = row?.usage
   const unlimited = usage?.unlimitedQuota === true
+  const quota = quotaSummary(usage)
+  const labels = quotaLabels(quota, t)
   const remaining = unlimited ? t('keyUnlimited') : formatUsd(usage?.availableUsd)
   const stale = usage !== undefined && (failed || row.stale !== undefined)
   const display = remaining ?? empty
+  const usedLine = `${labels.used}: ${formatUsd(usage?.usedUsd) ?? '—'}`
+  const limitLine = `${labels.limit}: ${unlimited ? t('keyUnlimited') : formatUsd(quota.totalUsd) ?? '—'}`
   const details = [
     copy.title,
     row?.label ? `${copy.key}: ${row.label}` : undefined,
     copy.route,
     usage?.name ? `${t('keyName')}: ${usage.name}` : undefined,
     `${t('keyRemaining')}: ${remaining ?? '—'}`,
-    `${t('keyUsed')}: ${formatUsd(usage?.usedUsd) ?? '—'}`,
-    `${t('accountLimit')}: ${unlimited ? t('keyUnlimited') : formatUsd(quotaTotalUsd(usage)) ?? '—'}`,
+    ...(quota.periodic ? [limitLine, usedLine] : [usedLine, limitLine]),
     stale ? fill(t('composerStale'), { time: readTime(row.stale?.fetchedAt ?? fetchedAt) })
       : failed || row?.error ? copy.failed
         : loading ? copy.loading

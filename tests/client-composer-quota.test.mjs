@@ -387,3 +387,46 @@ test('the Settings toggle defaults to showing composer balances and can hide and
   assert.equal(toggleButton().props['aria-checked'], true)
   assert.equal(composerQuotas().length, 2)
 })
+
+test('composer quota hover shows period cap and cumulative spend for periodic resetting keys', async t => {
+  const fx = composerFixture(t)
+  fx.setChat({
+    activeId: 'chat-b',
+    fetchedAt: READ_AT,
+    keys: [{
+      id: 'chat-b',
+      label: 'Main key',
+      usage: { name: '战魂銘人-谢宇楠', availableUsd: 412.72, usedUsd: 1092.55, limitUsd: 500, resetPeriod: 'monthly' },
+    }],
+  })
+  await fx.mount()
+  assert.equal(fx.chat().figure, usd(412.72))
+  assert.deepEqual(fx.chat().lines, [
+    zh.composerLabel,
+    `${zh.composerKey}: Main key`,
+    `${zh.keyName}: 战魂銘人-谢宇楠`,
+    `${zh.keyRemaining}: ${usd(412.72)}`,
+    `${zh.periodLimitMonthly}: ${usd(500)}`,
+    `${zh.keyCumulativeUsed}: ${usd(1092.55)}`,
+    `更新于 ${time(READ_AT)}`,
+  ])
+
+  for (const [resetPeriod, limitLabel] of [
+    ['weekly', zh.periodLimitWeekly],
+    ['daily', zh.periodLimitDaily],
+    ['toString', zh.periodLimit],
+  ]) {
+    fx.setChat({
+      activeId: 'chat-b',
+      fetchedAt: READ_AT,
+      keys: [{
+        id: 'chat-b',
+        label: 'Main key',
+        usage: { name: 'Periodic key', availableUsd: 120, usedUsd: 800, limitUsd: 200, resetPeriod },
+      }],
+    })
+    await fx.tick()
+    assert.ok(fx.chat().lines.includes(`${limitLabel}: ${usd(200)}`), resetPeriod)
+    assert.ok(fx.chat().lines.includes(`${zh.keyCumulativeUsed}: ${usd(800)}`), resetPeriod)
+  }
+})

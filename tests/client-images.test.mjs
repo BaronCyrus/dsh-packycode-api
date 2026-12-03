@@ -40,9 +40,11 @@ test('built image settings persist quality choices, constrain menus by model and
         return { fetchedAt: 1000, keys: (await ring.list()).keys.map(({ id, label }) => ({
           id, label,
           ...(balanceMode === 'error' ? { error: 'balance fixture unavailable' } : {
-            usage: { name: 'Image fixture', availableUsd: 9.5, ...(balanceMode === 'partial-usage' ? {} : { usedUsd: 0.5 }),
-              ...(balanceMode === 'no-limit' ? { grantedUsd: 10 } : balanceMode === 'unknown-total' ? {} : { limitUsd: 10 }),
-              resetPeriod: ['no-limit', 'unknown-total'].includes(balanceMode) ? 'never' : 'monthly', unlimitedQuota: balanceMode === 'unlimited' },
+            usage: balanceMode === 'periodic-history'
+              ? { name: 'Image fixture', availableUsd: 412.72, usedUsd: 1092.55, limitUsd: 500, resetPeriod: 'monthly', unlimitedQuota: false }
+              : { name: 'Image fixture', availableUsd: 9.5, ...(balanceMode === 'partial-usage' ? {} : { usedUsd: 0.5 }),
+                ...(balanceMode === 'no-limit' ? { grantedUsd: 10 } : ['unknown-total', 'partial-usage'].includes(balanceMode) ? {} : { limitUsd: 10 }),
+                resetPeriod: ['no-limit', 'unknown-total', 'partial-usage'].includes(balanceMode) ? 'never' : 'monthly', unlimitedQuota: balanceMode === 'unlimited' },
             ...(balanceMode === 'stale' ? { stale: { fetchedAt: 1000, error: 'balance fixture offline' } } : {}),
           }),
         })) }
@@ -135,12 +137,23 @@ test('built image settings persist quality choices, constrain menus by model and
   // The card lists each key's own figures and adds nothing across keys.
   assert.equal(rendered().some(node => node.props?.className === 'pkc-stats'), false)
   assert.equal(figure(zh.keyRemaining), '$9.50')
+  assert.equal(figure(zh.periodLimitMonthly), '$10.00')
+  assert.equal(figure(zh.keyCumulativeUsed), '$0.50')
   assert.match(text(), /Image fixture/u)
   assert.match(text(), /每月重置/u)
   const refresh = () => show().find(node => node.type === 'button' && node.props.children === zh.refresh)
+  balanceMode = 'periodic-history'
+  refresh().props.onClick(); await tick()
+  assert.equal(figure(zh.keyRemaining), '$412.72')
+  assert.equal(figure(zh.periodLimitMonthly), '$500.00')
+  assert.equal(figure(zh.keyCumulativeUsed), '$1,092.55')
+  const periodicBar = rendered().find(node => node.props?.className === 'pkc-bar')
+  assert.equal(periodicBar?.props['data-level'], 'ok')
+  assert.equal(periodicBar?.props.children?.props?.style?.width, '83%')
   balanceMode = 'no-limit'
   refresh().props.onClick(); await tick()
   assert.match(text(), /不重置/u)
+  assert.equal(figure(zh.keyUsed), '$0.50')
   assert.equal(figure(zh.accountLimit), '$10.00')
   assert.equal(rendered().some(node => node.props?.className === 'pkc-bar'), true)
   balanceMode = 'unknown-total'

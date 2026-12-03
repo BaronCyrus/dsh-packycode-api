@@ -156,3 +156,62 @@ test('neither card adds its keys up: each key row carries its own balance', asyn
   assert.ok(text(fx.rows(zh.imagesTitle)[0]).includes(`${zh.accountLimit}${usd(100)}`))
   assert.ok(text(fx.rows(zh.imagesTitle)[1]).includes(`${zh.keyRemaining}${zh.keyUnlimited}`))
 })
+
+test('periodic resetting keys size their progress bar against the period limit instead of historical totals', async t => {
+  const usd = value => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(value)
+  const cases = [
+    {
+      name: 'monthly with multi-month cumulative spend',
+      usage: { name: '战魂銘人-谢宇楠', availableUsd: 412.72, usedUsd: 1092.55, limitUsd: 500, resetPeriod: 'monthly' },
+      figures: [`${zh.keyRemaining}${usd(412.72)}`, `${zh.periodLimitMonthly}${usd(500)}`, `${zh.keyCumulativeUsed}${usd(1092.55)}`],
+      width: '83%',
+      level: 'ok',
+    },
+    {
+      name: 'fresh monthly reset after high historical spend',
+      usage: { name: 'Reset account', availableUsd: 500, usedUsd: 5000, limitUsd: 500, resetPeriod: 'monthly' },
+      figures: [`${zh.keyRemaining}${usd(500)}`, `${zh.periodLimitMonthly}${usd(500)}`, `${zh.keyCumulativeUsed}${usd(5000)}`],
+      width: '100%',
+      level: 'ok',
+    },
+    {
+      name: 'periodic balance above cap clamps to 100%',
+      usage: { name: 'Topped-up account', availableUsd: 620, usedUsd: 1092.55, limitUsd: 500, resetPeriod: 'monthly' },
+      figures: [`${zh.keyRemaining}${usd(620)}`, `${zh.periodLimitMonthly}${usd(500)}`, `${zh.keyCumulativeUsed}${usd(1092.55)}`],
+      width: '100%',
+      level: 'ok',
+    },
+    {
+      name: 'weekly key in warn band',
+      usage: { name: 'Weekly account', availableUsd: 40, usedUsd: 800, limitUsd: 200, resetPeriod: 'weekly' },
+      figures: [`${zh.keyRemaining}${usd(40)}`, `${zh.periodLimitWeekly}${usd(200)}`, `${zh.keyCumulativeUsed}${usd(800)}`],
+      width: '20%',
+      level: 'warn',
+    },
+    {
+      name: 'daily key in low band',
+      usage: { name: 'Daily account', availableUsd: 1.5, usedUsd: 300, limitUsd: 20, resetPeriod: 'daily' },
+      figures: [`${zh.keyRemaining}${usd(1.5)}`, `${zh.periodLimitDaily}${usd(20)}`, `${zh.keyCumulativeUsed}${usd(300)}`],
+      width: '8%',
+      level: 'low',
+    },
+    {
+      name: 'non-resetting key keeps remaining plus used',
+      usage: { name: '还好', availableUsd: 77.96, usedUsd: 22.04, resetPeriod: 'never' },
+      figures: [`${zh.keyRemaining}${usd(77.96)}`, `${zh.keyUsed}${usd(22.04)}`, `${zh.accountLimit}${usd(100)}`],
+      width: '78%',
+      level: 'ok',
+    },
+  ]
+
+  for (const item of cases) {
+    const fx = await settingsFixture(t, { chatRows: [{ id: 'chat-a', label: 'Chat main', usage: item.usage }] })
+    const row = fx.rows(zh.accountsTitle)[0]
+    const rendered = text(row)
+    for (const figure of item.figures) assert.ok(rendered.includes(figure), `${item.name}: ${figure}`)
+    const [bar] = row.findAll(node => node.props.className === 'pkc-bar')
+    assert.ok(bar, item.name)
+    assert.equal(bar.props['data-level'], item.level, item.name)
+    assert.equal(bar.children[0].props.style.width, item.width, item.name)
+  }
+})

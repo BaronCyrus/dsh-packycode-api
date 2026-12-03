@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.5
+
+- **Periodic resetting keys now size their quota progress bar against the period limit.** PackyCode's `/api/usage/token/` resets `total_available` back to `quota_limit` on each cycle (`monthly`, `weekly`, `daily`, …) while `total_used` keeps accumulating across history. Computing the displayed total as `availableUsd + usedUsd` for every key made periodic keys drift downward month over month until even a freshly reset key could show a warning or red progress bar. Periodic keys with a positive `limitUsd` now use `limitUsd` as their displayed quota cap and progress denominator (`clamp(availableUsd / limitUsd, 0, 1)`), while non-resetting keys (`resetPeriod: 'never'` or `quota_limit: -1`) and keys without a positive period cap keep `availableUsd + usedUsd`.
+- **Clearer periodic quota labels in Settings and the composer hover.** Both Settings key rows (`KeyBalance`) and the composer balance tooltip (`QuotaHover`) now label periodic keys with the cycle cap and cumulative spend — **本月额度 / 累计已用** (`Monthly limit / Total used`, and matching weekly/daily/generic period labels) — while non-resetting and unlimited keys keep their existing labels and layout.
+- Validation, 2026-12-03:
+  - **Offline:** 636 tests, both rebuilt bundles, release-notes check, and the versioned tarball. Coverage verifies periodic quota calculations (`monthly`, `weekly`, `daily`, custom periods, multi-month cumulative spend, fresh resets, above-cap clamping, missing `limitUsd` fallback, non-resetting and unlimited keys) and built `lib/client.js` rendering across Settings key rows, image key rows, and the composer hover tooltip.
+
 ## 1.5.4
 
 - **GPT Fast mode toggle in the chat model menu and Settings.** When any PackyCode GPT model (`gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`) is selected, the chat model-selector root menu now shows an **Enable Fast mode** (`启用 Fast 模式`) switch right below **Enable agent teamwork** via `conversation.input.model.options` (with `order: 10`), styled to match DSH's native toggle row and synced live with a **GPT Fast mode** switch at the bottom of **Settings → PackyCode → Visible models** (which also serves older DSH 0.2.0 / 0.2.1 hosts without that slot). Off by default (`gptFastMode: false`).
