@@ -15,6 +15,8 @@
 
 ## Antigravity requests
 
+- The Settings installer fetches the platform manifest from Google’s Antigravity CLI updater, verifies the official binary download against its SHA-512 and checks the staged executable’s version before installing it in the per-user location. Existing executables take precedence. The browser can request installation and read version/status fields; the host owns all paths and download URLs.
+
 - The official `agy acp` process receives a private temporary home. Its owner-only gateway file contains the selected plugin key and a single model at `https://cf.api.fan`. The plugin verifies the model selection and removes the file before sending the first prompt. The CLI receives an allowlist of environment variables and starts with telemetry and automatic updates disabled.
 - Interactive tools use the initiating DSH session's workspace and approval service. The plugin requests strict CLI permissions and accepts only an explicit one-time approval for the matching ACP session. Background requests use a temporary workspace with tools denied. Cancellation terminates the child, and session disposal removes its temporary home.
 

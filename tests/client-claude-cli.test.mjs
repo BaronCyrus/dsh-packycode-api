@@ -22,7 +22,7 @@ const KEYS = [
 const CLAUDE_COVERAGE = { 'claude-opus-5-5': true, 'claude-sonnet-5-5': true, 'claude-haiku-5-5': true }
 
 /** The built settings page against a channel answering the CLI endpoints from `cli`. */
-async function page(t, cli) {
+async function page(t, cli, extraAnswers = {}) {
   let current = structuredClone(cli)
   const answers = {
     status: () => ({ activeId: 'cc', writable: true, hosts: {}, defaults: {}, keys: KEYS }),
@@ -38,6 +38,7 @@ async function page(t, cli) {
     'claude-cli/status': () => current,
     'claude-cli/install': () => (current = { ...current, install: { state: 'running', startedAt: 1 } }),
     'claude-cli/update': () => (current = { ...current, install: { state: 'running', action: 'update', startedAt: 1 } }),
+    ...extraAnswers,
   }
   const calls = []
   const rpc = { async call(_channel, endpoint, payload) {
@@ -199,4 +200,48 @@ test('the GPT coverage chip names both GPT-6.2 models', async t => {
   const gpt = view.root.root.find(node => node.type === 'span' && node.props.title === '✓ gpt-6.2-sol\n✓ gpt-6.2-astra')
   assert.equal(text(gpt), '✓ GPT')
   assert.equal(gpt.props['data-state'], 'ok')
+})
+
+
+test('Antigravity CLI can be installed from Settings before adding a key and shows its installed version', async t => {
+  let agy = { installed: false, install: { state: 'idle' } }
+  const view = await page(t, INSTALLED, {
+    status: () => ({ writable: true, hosts: {}, defaults: {}, keys: [] }),
+    groups: () => ({ descriptions: {}, keys: [] }),
+    'antigravity-cli/status': () => agy,
+    'antigravity-cli/latest': () => ({ version: '1.5.25' }),
+    'antigravity-cli/install': () => (agy = { installed: false, install: { state: 'running' } }),
+  })
+  const card = () => view.root.root.findAllByType('section')
+    .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
+  assert.ok(card(), 'Settings must show the Antigravity CLI card without a Gemini key')
+  assert.ok(text(card()).includes('官方版本 1.5.25'))
+  const install = card().findAllByType('button').find(button => text(button) === '安装 Antigravity CLI')
+  assert.ok(install, 'the card offers an actual install button')
+  await act(async () => install.props.onClick())
+  await settle()
+  assert.ok(view.calls.some(([name]) => name === 'antigravity-cli/install'))
+  const poll = view.timers.find(item => item.ms === 2_000)
+  assert.ok(poll, 'an in-progress installation is polled')
+  agy = { installed: true, version: '1.5.25', path: '/home/user/.local/bin/agy', install: { state: 'succeeded' } }
+  await act(async () => poll.fn())
+  await settle()
+  assert.ok(text(card()).includes('1.5.25'))
+  assert.ok(!card().findAllByType('button').some(button => text(button) === '安装 Antigravity CLI'))
+})
+
+test('Antigravity CLI Settings reads the detected local version on first open and refresh', async t => {
+  let version = '1.5.25'
+  const view = await page(t, INSTALLED, {
+    'antigravity-cli/status': () => ({ installed: true, version, path: '/home/user/.local/bin/agy', install: { state: 'idle' } }),
+  })
+  const card = () => view.root.root.findAllByType('section')
+    .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
+  assert.ok(card() && text(card()).includes(version), 'Settings must show the installed Antigravity CLI version')
+  version = '1.5.26'
+  const refresh = card().findAllByType('button').find(button => text(button) === zh.cliRecheck)
+  await act(async () => refresh.props.onClick())
+  await settle()
+  assert.ok(text(card()).includes(version))
+  assert.ok(view.calls.some(([name, payload]) => name === 'antigravity-cli/status' && payload.force === true))
 })

@@ -98,7 +98,7 @@ for (const host of hosts) {
     assert.equal((await env.request()).status, 405, 'there is no plugin before first install')
     const fiber = await env.install()
     assert.equal(fiber.state, 2, 'the plugin itself loaded')
-    for (const method of ['status', 'search/status', 'models/status', 'composer/status', 'gpt/status']) {
+    for (const method of ['status', 'search/status', 'models/status', 'composer/status', 'gpt/status', 'antigravity-cli/status']) {
       const response = await env.request(method)
       assert.equal(response.status, 200, `${method} must be available immediately after install`)
       const parsed = host.responseSchema.parse(await response.json())

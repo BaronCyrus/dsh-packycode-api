@@ -23,6 +23,7 @@ import { createAutoReviewController } from './auto-review-controller.js'
 import { createBalanceReader } from './balance.js'
 import { createClaudeAgentBridge } from './claude-agent-tools.js'
 import { antigravityAccess, createAntigravityTransport } from './antigravity-transport.js'
+import { createAntigravityCliManager } from './antigravity-install.js'
 import { isAntigravityModel } from './antigravity-models.js'
 import { sessionUuid } from './claude-api.js'
 import { isClaudeCliOutdated } from './claude-binary.js'
@@ -283,6 +284,8 @@ export function apply(ctx, config) {
     }),
     logger: ctx.logger,
   })
+  const antigravityCli = createAntigravityCliManager()
+  ctx.effect(() => () => antigravityCli.close(), 'packycode-api: Antigravity CLI installer')
   const antigravity = createAntigravityTransport({
     access(request) {
       let agent
@@ -550,6 +553,7 @@ export function apply(ctx, config) {
       }
     },
     pluginManager: createPackyCodePluginManager(),
+    antigravityCli,
     claude: Object.freeze({
       async status({ force = false } = {}) {
         return { ...(await claudeCli.status({ force })), processes: cliTransport.stats() }

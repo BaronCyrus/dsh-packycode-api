@@ -34,16 +34,17 @@ const keyId = payload => String(payload?.id ?? '')
 /**
  * Build the RPC handler.
  * @param options - the key ring, the balance and group readers, the host
- *   preference, and the optional Claude Code CLI support, plugin manager and
+ *   preference, and the optional Claude Code and Antigravity CLI managers, plugin manager and
  *   web search controller (without one, its endpoints refuse).
  * @returns a handler for `connection.rpc.handle(CHANNEL, handler)`.
  */
-export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
+export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, antigravityCli, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
   const need = (service, message) => {
     if (service === undefined) throw new Error(message)
     return service
   }
   const cli = () => need(claude, 'PackyCode Claude Code CLI support is unavailable in this runtime')
+  const agy = () => need(antigravityCli, 'PackyCode Antigravity CLI support is unavailable in this runtime')
   const manager = () => need(pluginManager, 'PackyCode plugin version is unavailable')
   const webSearch = () => need(search, 'PackyCode web search is unavailable in this runtime')
   const review = () => need(autoReview, 'PackyCode auto review is unavailable in this runtime')
@@ -134,6 +135,13 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
       return status()
     },
     'claude-cli/status': payload => cli().status({ force: payload?.force === true }),
+    'antigravity-cli/status': () => agy().status(),
+    'antigravity-cli/latest': payload => agy().latest({ force: payload?.force === true }),
+    'antigravity-cli/install': () => {
+      const manager = agy()
+      void manager.install()
+      return manager.status()
+    },
     // Starts the install and answers at once; the panel polls the status
     // instead of holding one request open for minutes.
     'claude-cli/install': () => {

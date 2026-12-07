@@ -992,52 +992,101 @@ function installFailure(cli, t) {
   })
 }
 
-/**
- * Whether this device has the Claude Code CLI that Claude requests on cc
- * keys go through: an installer without one, an updater for one too old or
- * behind npm's latest.
- */
-function ClaudeCliCard({ call, t }) {
+/** Shared local detection, one-click actions and polling while a host-side installation runs. */
+function useCliControls(call, namespace) {
   const [cli, setCli] = react.useState()
   const [checking, setChecking] = react.useState(false)
+  const [submitting, setSubmitting] = react.useState(false)
   const [error, setError] = react.useState()
-
+  const revision = react.useRef(0)
+  const read = react.useCallback(async (method, payload, reportFailure = true) => {
+    const id = ++revision.current
+    try {
+      const value = await call(`${namespace}/${method}`, payload)
+      if (id === revision.current) setCli(value)
+    } catch (failure) {
+      if (reportFailure && id === revision.current) setError(clearMessage(failure))
+    }
+  }, [call, namespace])
   const check = react.useCallback((force = false) => {
     setChecking(true)
     setError(undefined)
-    return call('claude-cli/status', { force })
-      .then(setCli)
-      .catch(failure => setError(clearMessage(failure)))
-      .finally(() => setChecking(false))
-  }, [call])
-
+    return read('status', { force }).finally(() => setChecking(false))
+  }, [read])
   react.useEffect(() => {
-    check(false)
+    void check()
+    return () => { revision.current++ }
   }, [check])
 
-  const running = cli?.install?.state === 'running'
+  const installing = cli?.install?.state === 'running'
   react.useEffect(() => {
-    if (!running) return undefined
-    let live = true
-    const timer = window.setInterval(() => {
-      call('claude-cli/status').then(value => {
-        if (live) setCli(value)
-      }).catch(() => undefined)
+    if (!installing) return undefined
+    let polling = false
+    const timer = window.setInterval(async () => {
+      if (polling) return
+      polling = true
+      try { await read('status', {}, false) } finally { polling = false }
     }, INSTALL_POLL_MS)
-    return () => {
-      live = false
-      window.clearInterval(timer)
-    }
-  }, [call, running])
+    return () => window.clearInterval(timer)
+  }, [read, installing])
+  const action = name => {
+    setError(undefined)
+    setSubmitting(true)
+    return read(name, {}).finally(() => setSubmitting(false))
+  }
+  return { cli, checking, running: submitting || installing, error, check, install: () => action('install'), update: () => action('update') }
+}
 
-  const install = () => {
-    setError(undefined)
-    call('claude-cli/install').then(setCli).catch(failure => setError(clearMessage(failure)))
+function AntigravityCliCard({ call, t }) {
+  const { cli, checking, running, error, check, install } = useCliControls(call, 'antigravity-cli')
+  const [latest, setLatest] = react.useState()
+  const revision = react.useRef(0)
+  const readLatest = react.useCallback(async (force = false) => {
+    const id = ++revision.current
+    try {
+      const value = await call('antigravity-cli/latest', { force })
+      if (id === revision.current) setLatest(value.version)
+    } catch { /* Local version and installation remain available offline. */ }
+  }, [call])
+  react.useEffect(() => {
+    void readLatest()
+    return () => { revision.current++ }
+  }, [readLatest])
+  const refresh = () => { void readLatest(true); return check(true) }
+  const failures = {
+    network: 'agyNetwork', manifest: 'agyInvalidRelease', integrity: 'agyInvalidRelease',
+    archive: 'agyArchive', version: 'agyVersionFailed', existing: 'agyVersionUnread',
+    permission: 'agyPermission', space: 'agySpace', unsupported: 'agyUnsupported',
   }
-  const update = () => {
-    setError(undefined)
-    call('claude-cli/update').then(setCli).catch(failure => setError(clearMessage(failure)))
-  }
+  const failed = cli?.install?.state === 'failed'
+  return (
+    <Card title="Antigravity CLI" aside={<Button disabled={checking || running} onClick={refresh}>{checking ? t('refreshing') : t('cliRecheck')}</Button>}>
+      <p className="pkc-note">{t('agyIntro')}</p>
+      {cli === undefined && !error && <p className="pkc-note" role="status">{t('agyChecking')}</p>}
+      {cli && <>
+        <div className="pkc-status" role="status">
+          <span className="pkc-dot" data-tone={cli.version ? 'success' : 'warn'} />
+          <b>{cli.installed ? t('cliInstalled') : t('agyMissing')}</b>
+          {cli.version && <span>{`${t('cliVersion')} ${cli.version}`}</span>}
+          {latest && latest !== cli.version && <span className="pkc-meta">{fill(t('agyAvailableVersion'), { version: latest })}</span>}
+        </div>
+        {cli.path && <div className="pkc-meta">{t('cliPath')} <span className="pkc-mono">{cli.path}</span></div>}
+        {cli.installed && !cli.version && <p className="pkc-error" role="alert">{t('agyVersionUnread')}</p>}
+        {!cli.installed && cli.supported !== false && <div className="pkc-actions">
+          <Button variant="primary" size="md" disabled={running || checking} onClick={install}>{running ? t('cliInstalling') : t('agyInstall')}</Button>
+        </div>}
+        {!cli.installed && cli.supported === false && <p className="pkc-note">{t('agyUnsupported')}</p>}
+        {cli.install?.state === 'succeeded' && cli.version && <p className="pkc-note" role="status">{t('cliInstallSucceeded')}</p>}
+        {failed && !cli.version && <p className="pkc-error" role="alert">{t(failures[cli.install.code] ?? 'cliInstallFailed')}</p>}
+      </>}
+      {error && <p className="pkc-error" role="alert">{error}</p>}
+      <a className="pkc-link" href="https://antigravity.google/docs/cli/tutorial/" target="_blank" rel="noopener noreferrer">{t('agyInstallGuide')}</a>
+    </Card>
+  )
+}
+
+function ClaudeCliCard({ call, t }) {
+  const { cli, checking, running, error, check, install, update } = useCliControls(call, 'claude-cli')
 
   const usable = cli?.installed === true && cli.version !== undefined
   const outdated = usable && cli.outdated === true
@@ -1267,6 +1316,7 @@ function PackyCodeSection({ rpc, t }) {
       <AccountsCard call={call} t={t} />
       <PackyCodeImagesCard call={call} t={t} />
       <ClaudeCliCard call={call} t={t} />
+      <AntigravityCliCard call={call} t={t} />
       <ModelsCard call={call} rpc={rpc} t={t} />
       <SearchCard call={call} t={t} />
       <AutoReviewCard call={call} t={t} />

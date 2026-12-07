@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1
+
+- Settings now includes a dedicated **Antigravity CLI** card next to Claude Code CLI, even when no key is configured. It shows the version and path of the executable used by the Gemini route. The official release is checked independently, and **Check again** picks up a manual install.
+- **Install Antigravity CLI** downloads the official release for the host platform, verifies SHA-512 and the executable’s version, then installs it in the standard per-user binary directory. The card shows progress, failures and the verified installed version.
+- Verified the built Settings page with no key, installed official agy 1.5.25 into an isolated macOS user directory and checked its displayed version. A live Gemini 4 Carbon request through that installation passed the approved read, follow-up and denied edit checks.
+
 ## 1.6.0
 
 - All five Gemini models now use the official Antigravity CLI over ACP. This includes Carbon on both `gemini` and `gemini-slb`, and Argon and Flash on `gemini-slb`. The catalog adds Hydrogen and Neon. Install `agy` on the DSH host before upgrading if you use Gemini. [PackyCode configuration](https://docs.packyapi.com/docs/cli/9-antigravity.html) · [Google ACP documentation](https://antigravity.google/docs/cli/acp/)

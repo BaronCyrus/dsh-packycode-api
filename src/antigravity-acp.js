@@ -12,19 +12,25 @@ import { DEFAULT_API_HOST } from './constants.js'
 import { pathFor, searchPath } from './locate.js'
 import { redactSecrets } from './secret-redactor.js'
 
+/** Google's default per-user binary location, also used by the settings installer. */
+export function antigravityInstallPath({ platform = process.platform, home = homedir(), env = process.env } = {}) {
+  const path = pathFor(platform)
+  return platform === 'win32'
+    ? path.join(env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')
+    : path.join(home, '.local', 'bin', 'agy')
+}
+
 /** The native install locations also work when DSH starts outside a login shell. */
 export function locateAntigravity({ platform = process.platform, home = homedir(), env = process.env, exists = existsSync } = {}) {
   const path = pathFor(platform)
   const name = platform === 'win32' ? 'agy.exe' : 'agy'
-  const installed = platform === 'win32'
-    ? path.join(env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'), 'agy', 'bin', name)
-    : path.join(home, '.local', 'bin', name)
+  const installed = antigravityInstallPath({ platform, home, env })
   if (exists(installed)) return installed
   const found = searchPath([name], { platform, env, exists })
   return found && path.isAbsolute(found) ? found : undefined
 }
 
-function isolatedEnvironment(directory) {
+export function isolatedAntigravityEnvironment(directory) {
   const env = {}
   for (const [name, value] of Object.entries(process.env)) {
     if (/^(path|systemroot|windir|comspec|pathext|lang|lc_all|https?_proxy|all_proxy|no_proxy)$/iu.test(name)) env[name] = value
@@ -55,7 +61,7 @@ async function permission(params, turn) {
 
 /** Starts in a private home. The gateway file is removed before the first prompt. */
 export async function openAntigravitySession({ binary, apiKey, model, maxOutputTokens, cwd, toolsEnabled, signal }) {
-  if (!binary) throw new Error('未找到 Antigravity CLI。请按 https://antigravity.google/docs/cli/ 安装官方 agy 后重试。')
+  if (!binary) throw new Error('未找到 Antigravity CLI。请在设置 → PackyCode → Antigravity CLI 安装后重试。 / Install Antigravity CLI under Settings → PackyCode.')
   if (!apiKey || !Object.hasOwn(ANTIGRAVITY_MODELS, model)) throw new Error('Antigravity requires a stored PackyCode key and a supported Gemini model.')
   signal.throwIfAborted()
   const home = await mkdtemp(join(tmpdir(), 'dsh-packy-agy-'))
@@ -105,7 +111,7 @@ export async function openAntigravitySession({ binary, apiKey, model, maxOutputT
     }), { mode: 0o600 })
     signal.throwIfAborted()
     child = spawn(binary, ['acp', '--sandbox', '--disable-telemetry', '--include-default-customizations=false', '--log-file', devNull], {
-      env: isolatedEnvironment(home), cwd: home, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32',
+      env: isolatedAntigravityEnvironment(home), cwd: home, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32',
     })
     exited = new Promise(resolve => child.once('close', resolve))
     signal.addEventListener('abort', onAbort, { once: true })
