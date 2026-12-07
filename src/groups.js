@@ -23,6 +23,7 @@
  * @module dsh-packycode-api/groups
  */
 
+import { GEMINI_GROUP, isAntigravityModel } from './antigravity-models.js'
 import { createCachedRead } from './cached-read.js'
 import { PACKYCODE_COVERED_MODEL_IDS } from './catalog.js'
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants.js'
@@ -40,6 +41,7 @@ const SELECTED_GROUPS = /已选分组\s*[=＝:：]\s*\[([^\]]*)\]/u
 /** A single-group token's refusal: `分组 cc-sale 下模型 <id> 无可用渠道（distributor）`. */
 const NAMED_GROUP = /分组\s*[「“"']?([A-Za-z0-9._-]{1,64}(?:\s*[、,，/]\s*[A-Za-z0-9._-]{1,64})*)[」”"']?\s*下(?:对于)?模型/u
 const GROUP_NAME = /^[A-Za-z0-9._-]{1,64}$/u
+const activeGroup = name => typeof name === 'string' && GROUP_NAME.test(name) && name !== 'gemini-slb'
 const INVALID_KEY = /无效的令牌|令牌无效|invalid[\s_-]+api[\s_-]*key|invalid_authentication/iu
 const MAX_GROUPS = 32
 const MAX_DESCRIPTION = 80
@@ -79,7 +81,7 @@ export function parseSelectedGroups(message) {
   const text = typeof message === 'string' ? message : ''
   const match = SELECTED_GROUPS.exec(text) ?? NAMED_GROUP.exec(text)
   if (match === null) return undefined
-  const names = [...new Set(match[1].split(/[\s,，、]+/u).filter(name => GROUP_NAME.test(name)))]
+  const names = [...new Set(match[1].split(/[\s,，、/]+/u).filter(activeGroup))]
   return names.slice(0, MAX_GROUPS)
 }
 
@@ -96,12 +98,14 @@ export function parsePricing(payload, modelIds = PACKYCODE_COVERED_MODEL_IDS) {
   const modelGroups = {}
   for (const item of payload.data) {
     if (!record(item) || !modelIds.includes(item.model_name) || !Array.isArray(item.enable_groups)) continue
-    modelGroups[item.model_name] = [...new Set(item.enable_groups.filter(name => typeof name === 'string' && GROUP_NAME.test(name)))].sort()
+    const gemini = isAntigravityModel(item.model_name)
+    const enabled = item.enable_groups.filter(name => activeGroup(name) && (!gemini || name === GEMINI_GROUP))
+    modelGroups[item.model_name] = [...new Set(enabled)].sort()
   }
   const descriptions = {}
   if (record(payload.usable_group)) {
     for (const [name, description] of Object.entries(payload.usable_group)) {
-      if (!GROUP_NAME.test(name) || typeof description !== 'string') continue
+      if (!activeGroup(name) || typeof description !== 'string') continue
       const clean = description.replace(/\s+/gu, ' ').trim().slice(0, MAX_DESCRIPTION)
       if (clean !== '') descriptions[name] = clean
     }
@@ -120,7 +124,13 @@ export function parsePricing(payload, modelIds = PACKYCODE_COVERED_MODEL_IDS) {
 export function catalogCoverage({ groups, models, modelGroups, modelIds = PACKYCODE_COVERED_MODEL_IDS }) {
   const coverage = {}
   for (const id of modelIds) {
-    const enabled = modelGroups?.[id]
+    // A stale model list can still include Carbon for a retired token group.
+    const gemini = isAntigravityModel(id)
+    if (gemini && groups !== undefined && !groups.includes(GEMINI_GROUP)) {
+      coverage[id] = false
+      continue
+    }
+    const enabled = modelGroups?.[id] ?? (gemini ? [GEMINI_GROUP] : undefined)
     const byGroups = groups === undefined || enabled === undefined ? undefined : enabled.some(name => groups.includes(name))
     const byModels = models === undefined ? undefined : models.has(id)
     if (byGroups === true || byModels === true) coverage[id] = true
@@ -325,24 +335,25 @@ export function createGroupReader({
 /**
  * Pick the key a request for `modelId` runs with.
  *
- * The active key serves every model it is not known to be excluded from.
- * When the last reading shows its groups cannot reach the model, the next
- * usable key in ring order that can — or, failing that, one with no evidence
- * either way — serves this request instead. The active pointer itself does
- * not move; with no better key the active one is returned, marked uncovered.
+ * Gemini selects the first usable key with confirmed coverage, starting at
+ * the active key. Other models keep the active key unless it is excluded,
+ * then prefer a covered key, an unread key, or finally the uncovered active key.
  * @param modelId - the catalog model of this request.
  * @param active - the ring's active key.
  * @param usable - the ring's usable keys, in ring order.
  * @param covers - `(keyId, modelId) => true | false | undefined`.
- * @returns the chosen key, with `switchedFrom` or `uncovered` when it is not
- *   simply the active key.
+ * @returns the chosen key, or undefined if none is eligible.
  */
 export function pickKeyForModel(modelId, active, usable, covers) {
   if (active === undefined) return undefined
-  if (typeof modelId !== 'string' || covers(active.id, modelId) !== false) return { ...active }
+  if (typeof modelId !== 'string') return { ...active }
+  const gemini = isAntigravityModel(modelId)
+  const activeCoverage = covers(active.id, modelId)
+  if (activeCoverage === true || (!gemini && activeCoverage !== false)) return { ...active }
   const start = usable.findIndex(entry => entry.id === active.id)
   const others = start < 0 ? usable.filter(entry => entry.id !== active.id) : [...usable.slice(start + 1), ...usable.slice(0, start)]
-  const pick = others.find(entry => covers(entry.id, modelId) === true) ?? others.find(entry => covers(entry.id, modelId) === undefined)
-  if (pick === undefined) return { ...active, uncovered: true }
+  const covered = others.find(entry => covers(entry.id, modelId) === true)
+  const pick = covered ?? (gemini ? undefined : others.find(entry => covers(entry.id, modelId) === undefined))
+  if (pick === undefined) return gemini ? undefined : { ...active, uncovered: true }
   return { id: pick.id, label: pick.label, key: pick.key, switchedFrom: { id: active.id, label: active.label } }
 }

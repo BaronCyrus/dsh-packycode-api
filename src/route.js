@@ -8,7 +8,7 @@ import { createUserMessage, LlmError, QUOTA_EXCEEDED_CODE, resolveRetryPolicy } 
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 
 import { isOfficialReviewRequest } from './auto-review.js'
-import { ANTIGRAVITY_MODELS, isAntigravityModel } from './antigravity-models.js'
+import { ANTIGRAVITY_MODELS, GEMINI_NEON_ID, isAntigravityModel } from './antigravity-models.js'
 import { isClaudeModel } from './claude-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
 import { DEFAULT_REASONING_LEVEL, DISPLAY_NAME, PLUGIN_ID, PROVIDER } from './constants.js'
@@ -42,6 +42,9 @@ const TITLE_MODELS = Object.freeze({
 /** A title describes the preceding conversation; it must not implement its task. */
 function titleRequest(options) {
   if (options.purpose !== 'session-title') return options
+  if (isAntigravityModel(options.model)) return {
+    ...options, model: GEMINI_NEON_ID, reasoningEffort: ANTIGRAVITY_MODELS[GEMINI_NEON_ID].efforts[0],
+  }
   const model = TITLE_MODELS[options.model] ?? options.model
   if (!model.startsWith('claude-')) return model === options.model ? options : { ...options, model }
   return {
@@ -201,7 +204,8 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     const withId = options === undefined || options.sessionId !== undefined
       ? options
       : { ...options, sessionId: fallbackSessionId }
-    if (typeof withId?.apiKey !== 'string') return withId
+    // Gemini's group check and choice happen in resolveApiKey before agy starts.
+    if (typeof withId?.apiKey !== 'string' || isAntigravityModel(model?.id)) return withId
     const key = keys.forRequest(model?.id, withId.apiKey)
     return key === withId.apiKey ? withId : { ...withId, apiKey: key }
   }
@@ -231,7 +235,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
    * user's own (DSH's messages carry their sources only up to here).
    */
   const inContext = (options, send) => {
-    const gemini = ANTIGRAVITY_MODELS[options.model]
+    const gemini = isAntigravityModel(options.model) ? ANTIGRAVITY_MODELS[options.model] : undefined
     const clarified = clarifyWorkingDirectory(withoutReviewTemperature(options), resolveWorkingDirectory)
     const cwd = workingDirectoryOf(resolveWorkingDirectory, options.sessionId)
     const checkpoint = isClaudeModel(options.model) && Array.isArray(options.messages)
@@ -246,14 +250,16 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       ...(typeof checkpoint === 'string' ? { checkpoint } : {}),
       ...(isClaudeModel(options.model) ? { userText: forwardedUserText(options.messages) } : {}),
     }
-    const routed = gemini ? { ...clarified, reasoningEffort: gemini.effort } : clarified
+    // Fixed-preset models can have an old effort saved in a session. Neon takes
+    // its requested effort through the adapter, which validates it against the catalog.
+    const routed = gemini && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
+      ? { ...clarified, reasoningEffort: gemini.defaultEffort } : clarified
     return classifyRouteFailures(withRequestContext(context, send(routed)))
   }
 
   function geminiModelInfo(info) {
     if (!isAntigravityModel(info.id)) return info
-    const id = ANTIGRAVITY_MODELS[info.id].effort
-    return { ...info, reasoning: { efforts: [{ id, name: id === 'high' ? 'High' : 'Medium' }], defaultEffort: id } }
+    return { ...info, reasoning: { ...info.reasoning, defaultEffort: ANTIGRAVITY_MODELS[info.id].defaultEffort } }
   }
 
   // Visibility affects discovery only. Resolution and prepared/in-flight
@@ -269,7 +275,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       return {
         ...prepared,
         model: geminiModelInfo(prepared.model),
-        stream: options => options.purpose === 'session-title' && (title !== undefined || model === 'claude-haiku-5-5')
+        stream: options => options.purpose === 'session-title' && (title !== undefined || model === 'claude-haiku-5-5' || isAntigravityModel(model))
           ? this.stream(options)
           : inContext(options, routedOptions => prepared.stream(routedOptions)),
       }
@@ -295,6 +301,10 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
           'No usable PackyCode API key: add one under Settings → PackyCode, or re-enable the keys this plugin moved past.',
           'MISSING_CREDENTIAL',
         )
+      }
+      if (isAntigravityModel(request?.model)) {
+        await keys.awaitGroups?.(active.id)
+        return keys.forRequest(request.model, active.key)
       }
       // A Claude request's transport follows its key's groups; give the
       // first reading a moment so a cc key does not start out over HTTP.

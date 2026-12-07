@@ -68,7 +68,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
   /** The composer's estimate uses only public key records and the request chooser's coverage rule. */
   const previewSelection = async (state, model, signal) => {
     const usable = state.keys.filter(entry => !entry.disabled)
-    if (groups && (usable.length > 1 || (usable.length > 0 && isClaudeModel(model)))) {
+    if (groups && (usable.length > 1 || (usable.length > 0 && (isClaudeModel(model) || isAntigravityModel(model))))) {
       const timeout = AbortSignal.timeout(DEFAULT_GROUP_WAIT_MS)
       const read = groups.read({ signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(() => undefined)
       if (!groups.hasReading?.()) await read

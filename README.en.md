@@ -48,10 +48,10 @@ You need **DeepSeek Harness** and a **PackyCode (PackyAPI) API key**. For DSH se
 Open the desktop application's **Plugins** page, click **Add plugin**, and enter the package name **with a version** as the **package name or address**:
 
 ```text
-dsh-packycode-api@1.6.1
+dsh-packycode-api@1.6.2
 ```
 
-Choose the **official** install source, then click **Install**. The example uses `1.6.1`. Check the latest public version on the [npm package page](https://www.npmjs.com/package/dsh-packycode-api).
+Choose the **official** install source, then click **Install**. The example uses `1.6.2`. Check the latest public version on the [npm package page](https://www.npmjs.com/package/dsh-packycode-api).
 
 > **Always include the version.** With a bare `dsh-packycode-api`, the install prompt shows the newest version on npm, but DSH's bundled pnpm by default installs only versions published at least 24 hours ago, so you can end up several releases behind with no sign of it in the prompt. With an exact version, pnpm installs that version and adds it to the profile's `minimumReleaseAgeExclude` itself. Afterwards, check **Current version** under **Settings → PackyCode → Plugin version**.
 
@@ -65,14 +65,14 @@ Open **Settings → PackyCode**. Paste the API key under **Add a key**. A label 
 
 ### 3. Select a model
 
-Choose a model from the `PackyCode` group. The key’s groups determine its route. Claude on `cc` uses the official Claude Code CLI. Gemini on both `gemini` and `gemini-slb` uses the official Antigravity CLI.
+Choose a model from the `PackyCode` group. The key’s groups determine its route. Claude on `cc` uses the official Claude Code CLI. Carbon, Hydrogen and Neon in the `gemini` group use the official Antigravity CLI.
 
 <details>
 <summary>Verify the install / other profiles / a local checkout</summary>
 
 The **Plugins** page shows the installed state and version, and is also where you enable, disable, or uninstall.
 
-**For non-desktop profiles only:** `dsh plugin --profile <name> add dsh-packycode-api@1.6.1`. Do not use it for `desktop` — the CLI refuses it (`profile "desktop" is managed exclusively by the Electron application`).
+**For non-desktop profiles only:** `dsh plugin --profile <name> add dsh-packycode-api@1.6.2`. Do not use it for `desktop` — the CLI refuses it (`profile "desktop" is managed exclusively by the Electron application`).
 
 For a local checkout, keep the `link:` prefix: `dsh plugin --profile <name> add link:/path/to/dsh-packycode-api`. **Do not pass a bare path or `file:`** — that install copies the whole checkout, `node_modules` included, into the profile, where it then shadows the packages the DSH installation itself provides and the plugin looks uninstalled; see the FAQ. If you already installed that way, uninstall first and reinstall as above.
 
@@ -84,13 +84,13 @@ A profile without a browser can still use the model route. It just has no settin
 
 **Choose visible models.** Under **Settings → PackyCode → Visible models**, check the models you want in the picker. All are selected by default, with Select all / Select none controls. The selection is saved in the current profile and applies immediately; unchecking a model does not interrupt an existing session. New catalog models are selected by default.
 
-**GPT Fast mode.** Whenever a PackyCode GPT model (`gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`) is selected, open the model menu in the chat composer to toggle **Enable Fast mode** right below **Enable agent teamwork** (or toggle **GPT Fast mode** at the bottom of **Settings → PackyCode → Visible models**). Off by default. When on, GPT chat requests send `service_tier: "priority"` (matching the official Codex CLI) for faster generation; PackyCode bills enabled channels at the `priority` service tier multiplier (higher than standard rates). Other models, session titles, and web search are unaffected, and changes apply from the next request.
+**GPT Fast mode.** Whenever a PackyCode GPT model (`gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`) is selected, open the model menu in the chat composer to toggle **Enable Fast mode** right below **Enable agent teamwork**. Off by default. When on, GPT chat requests send `service_tier: "priority"` (matching the official Codex CLI) for faster generation; PackyCode bills enabled channels at the `priority` service tier multiplier (higher than standard rates). Other models, session titles, and web search are unaffected, and changes apply from the next request.
 
 **Tune retries and stream timeout.** **Settings → PackyCode → Advanced options** is collapsed by default; expand it to adjust the built-in HTTP route's **Max retries** (0–100, default 20) and **Stream idle timeout** (30–3600s, default 600s / 10 min) or reset them to defaults. Changes take effect immediately from the next request without restarting DSH. DSH retries at each step boundary (rather than splitting connection and stream retry counts as Codex does), and key rotation shares the same budget. Upstream mid-stream drops relayed inside an HTTP 200 stream (such as `Upstream response stream was interrupted`) and transient `server_error` events are retried automatically without disabling or rotating the key. On `cc` keys using the local Claude Code CLI, streaming is managed by the CLI itself.
 
 **Switch keys.** Keys are used in the order they were added. **Use this key** picks the preferred key, effective from the next turn; **Rename** changes its label (at most 60 characters, empty names are refused); **Re-enable** puts a disabled key back after a top-up or replacement.
 
-**Use the Gemini group.** Open **Settings → PackyCode → Antigravity CLI** to see the version and path of the local `agy` and the official release when available. Click **Install Antigravity CLI** if it is missing. The card verifies the installed version when the download finishes. Use **Check again** after a manual install. This card is available before you add a key. Add a conversation key with the `gemini` or `gemini-slb` group and select a model it covers. Antigravity runs its tools and sends permission requests to DSH. When the approval service is unavailable, the CLI uses a temporary workspace and permission requests are declined. [Official installation guide](https://antigravity.google/docs/cli/tutorial/) · [Google ACP documentation](https://antigravity.google/docs/cli/acp/)
+**Use the Gemini group.** Open **Settings → PackyCode → Antigravity CLI** to see the version and path of the local `agy` and the official release when available. Click **Install Antigravity CLI** if it is missing. The card verifies the installed version when the download finishes. Use **Check again** after a manual install. This card is available before you add a key. Add a conversation key with the `gemini` group and select a model it covers. Antigravity runs its tools and sends permission requests to DSH. When the approval service is unavailable, the CLI uses a temporary workspace and permission requests are declined. [Official installation guide](https://antigravity.google/docs/cli/tutorial/) · [Google ACP documentation](https://antigravity.google/docs/cli/acp/)
 
 **See groups.** Under **Accounts and keys**, each key lists its PackyCode groups (hover for the group's description) and which models they reach: ✓ yes, ◐ partly, ✕ no. The groups come from the gateway itself (its refusal of a model id it cannot route names the token's groups, as “已选分组=[…]”, or for a single-group key as “分组 … 下模型 … 无可用渠道”; nothing is billed), matched against PackyCode's public model-group table. Check Claude group coverage per model; do not assume `cc-sale` serves all three models; GPT needs `codex` / `codex-sale`; DeepSeek needs `deepseek-officially` / `deepseek-sale`; Hy4 needs `hunyuan-officially`.
 
@@ -132,7 +132,7 @@ PackyCode has no dedicated search endpoint: one search is one model call with a 
 <summary>When a key is rotated</summary>
 
 - **Rotates and disables the current key:** the gateway reports exhausted quota, or it rejects the key (HTTP 401 / invalid token). The harness retries the failed step, which is what actually sends it on the next key.
-- **Passes over a key by its groups, without disabling it:** when the group reading shows the active key cannot reach this turn's model and another stored key can, the turn runs on that key. The active key stays active for every other model. Only evidence counts: a key whose groups are not read yet is used as before.
+- **Passes over a key by its groups, without disabling it:** when the group reading shows the active key cannot reach this turn's model and another stored key can, the turn runs on that key. The active key stays active for every other model. Gemini requires confirmed coverage from group membership or the key’s model list. Other models can use the active key while its groups are unread.
 - **Does not rotate:** rate limits (429); a 400 that this gateway uses for a dead upstream channel; and a 403 that means the group accepts only the vendor's official client. The separate 403 saying the client is already authorized and should not send connectivity test messages is classified as `GATEWAY_TEST_MESSAGE`. It explains the refusal without disabling the key. Only Haiku tool context may replay it once under the bounds below.
 - When every stored key is disabled, the request fails and says so. There is no fallback credential.
 
@@ -240,11 +240,9 @@ The card shows whether DSH's plugin is on, how many reviews this plugin answered
 | `gpt-6.2-astra` | Same | Cannot be off; `low` / `medium` / `high` / `xhigh` / `max` | Same |
 | `grok-4.7` (Grok 4.7) | HTTP, Responses, text/image input; 500K context | Cannot be off; `low` / `medium` / `high` / `xhigh` | The Grok coverage read from the gateway in Settings |
 | `hy4` (Hy4, Tencent Hunyuan) | HTTP, Responses, text/image input; 1024K context (at most 960K input), 64K output | Can be off; `high` only | `hunyuan-officially` |
-| `gemini-4-carbon` (Gemini 4 Carbon) | Antigravity CLI, text/image input, 1,048,576 context, 32,768 output | `medium` | `gemini`, `gemini-slb` |
+| `gemini-4-carbon` (Gemini 4 Carbon) | Antigravity CLI, text/image input, 1,048,576 context, 32,768 output | `medium` | `gemini` |
 | `gemini-4-hydrogen` (Gemini 4 Hydrogen) | Antigravity CLI, text/image input, 1,048,576 context, 65,536 output | `medium` | `gemini` |
-| `gemini-4-neon` (Gemini 4 Neon) | Antigravity CLI, text/image input, 1,048,576 context, 65,536 output | `high` | `gemini` |
-| `gemini-4-argon` (Gemini 4 Argon) | Antigravity CLI, text/image input, 1,048,576 context, 65,536 output | `medium` | `gemini-slb` |
-| `gemini-3.8-flash` (Gemini 3.8 Flash) | Antigravity CLI, text/image input, 1,048,576 context, 65,536 output | `medium` | `gemini-slb` |
+| `gemini-4-neon` (Gemini 4 Neon) | Antigravity CLI, text/image input, 1,048,576 context, 65,536 output | `low` / `medium` / `high` (default) / `xhigh` | `gemini` |
 | `claude-fable-5-2` (Claude Fable 5.2) | Anthropic Messages, images and native tools: this device's Claude Code CLI as the agent for `cc` keys, HTTP otherwise; 1M context, 128K output | Cannot be off; `low` / `medium` / `high` / `xhigh` / `max` | Claude-group coverage reported in Settings |
 | `claude-opus-5-5` | Same | Same | Same |
 | `claude-sonnet-5-5` | Same | Same | Same |
@@ -256,9 +254,9 @@ A model in the list does not mean the current token group allows it. When changi
 
 All models in the current catalog except DeepSeek V4 Pro declare text and image input. DeepSeek Flash follows the [official vision guide](https://api-docs.deepseek.com/guides/vision/); images are read through DSH's attachment service and sent with the Responses request. DeepSeek V4 Pro takes text only, per DeepSeek's [models and pricing page](https://api-docs.deepseek.com/quick_start/pricing/): DSH does not let you attach an image to it, and an image already in the session (say, one switched over from Flash) is sent as a one-line "image omitted" note. PackyCode's gateway does not refuse an image sent to V4 Pro; it drops it.
 
-Both groups use `agy acp` for chat, images and tool continuations. The plugin starts the CLI with the selected model and its key in a private temporary configuration. After verifying the model selection, it removes the file containing the key before sending the first prompt. An unavailable CLI produces an installation or startup error.
+Gemini uses `agy acp` for chat, images and tool continuations. The plugin starts the CLI with the selected model and its key in a private temporary configuration. After verifying the model selection, it removes the file containing the key before sending the first prompt. An unavailable CLI produces an installation or startup error.
 
-Follow-ups reuse the current conversation. Closing the session or five minutes of inactivity clears its temporary directory. A cold start restores the visible DSH conversation. Titles use the same model in a separate temporary session. Check group coverage in the [PackyCode model catalog](https://www.packyapi.ai/api/pricing).
+Follow-ups reuse the current conversation. Closing the session or five minutes of inactivity clears its temporary directory. A cold start restores the visible DSH conversation. New and refreshed Gemini titles use Neon at `low` in a separate temporary session. Chat keeps the model and effort selected for that conversation. Check group coverage in the [PackyCode model catalog](https://www.packyapi.ai/api/pricing).
 
 Grok 4.7's context and reasoning levels follow the [official guide](https://docs.x.ai/developers/grok-4-7). There is no separate text-output limit; the plugin uses the context size as its numeric output ceiling, bounded by the remaining context per request.
 
@@ -291,9 +289,9 @@ DeepSeek Flash uses the gateway's Responses endpoint (`/api/pricing` lists `open
 
 ## Update and uninstall
 
-> **Upgrading from 1.3.2 or earlier:** install `dsh-packycode-api@1.6.1` on the Plugins page instead of clicking **Update plugin** in the old settings card. The old button bypasses pnpm's release-age policy: if the version it installs is less than 24 hours old, the profile refuses every other plugin install until that version is 24 hours old. After the install and a restart, the button is the fixed one, and later updates can use it.
+> **Upgrading from 1.3.2 or earlier:** install `dsh-packycode-api@1.6.2` on the Plugins page instead of clicking **Update plugin** in the old settings card. The old button bypasses pnpm's release-age policy: if the version it installs is less than 24 hours old, the profile refuses every other plugin install until that version is 24 hours old. After the install and a restart, the button is the fixed one, and later updates can use it.
 
-**Update:** open **Settings → PackyCode** and, when a newer version is listed, click **Update plugin**. It installs that exact version into the owning profile with DSH's bundled pnpm and reads `package.json` back before reporting success. The install keeps pnpm's release-age policy instead of overriding it: by default pnpm installs the version at once and records it in the profile's `minimumReleaseAgeExclude`; under a stricter pnpm policy the button says when the update can run. The newer version is read from npm, while pnpm downloads it from the profile's own install source: right after a release that source (a regional mirror in particular) may not have it yet, and the button asks you to update again in a few minutes; when the source cannot be reached, it asks you to check the network or proxy. A local `link:` checkout does not get the button. Then quit and reopen the desktop application. A page refresh does not reload the Host. Reinstalling from the **Plugins** page works too, again with the version in the package name (for example `dsh-packycode-api@1.6.1`); without it you may get a version that is merely the newest one published at least 24 hours ago.
+**Update:** open **Settings → PackyCode** and, when a newer version is listed, click **Update plugin**. It installs that exact version into the owning profile with DSH's bundled pnpm and reads `package.json` back before reporting success. The install keeps pnpm's release-age policy instead of overriding it: by default pnpm installs the version at once and records it in the profile's `minimumReleaseAgeExclude`; under a stricter pnpm policy the button says when the update can run. The newer version is read from npm, while pnpm downloads it from the profile's own install source: right after a release that source (a regional mirror in particular) may not have it yet, and the button asks you to update again in a few minutes; when the source cannot be reached, it asks you to check the network or proxy. A local `link:` checkout does not get the button. Then quit and reopen the desktop application. A page refresh does not reload the Host. Reinstalling from the **Plugins** page works too, again with the version in the package name (for example `dsh-packycode-api@1.6.2`); without it you may get a version that is merely the newest one published at least 24 hours ago.
 
 **Coming back from a local-path install, uninstall first.** An update is a `pnpm add`: it rewrites the files inside the package directory and leaves a `node_modules` that an earlier local-path install left there. That older tree keeps shadowing the packages the DSH installation provides, so the plugin row fails to load with no visible reason. **Uninstall** runs `pnpm remove`, which deletes the package directory outright — only a reinstall after that is clean. `node scripts/install-check.mjs` reports whether a profile is in that state.
 
@@ -309,7 +307,7 @@ ls ~/.dsh/profiles/desktop/node_modules/dsh-packycode-api/node_modules
 
 Output means a leftover tree: a registry install ships no `node_modules`, so this one usually comes from an earlier local-path install (`file:`, or a bare path instead of `link:`). It sits inside the profile directory, and DSH resolves a plugin's imports from inside the profile first, so the plugin gets those old copies — for example `@deepseek-ai/schemastery` 3.18.2, which has no `Schema.volatile()`, so the module throws while it is imported. When an import fails the Loader creates no fiber for that row and no client bundle is composed either, so the model route, the RPC channel, and the settings panel all stay absent.
 
-Recovery: **uninstall** the plugin on the **Plugins** page, **install** it again with the version in the package name (for example `dsh-packycode-api@1.6.1`), then quit and reopen the desktop application. Uninstall runs `pnpm remove` and deletes the whole package directory; reinstalling or clicking **Update** only rewrites files and keeps the leftover tree. Deleting that `node_modules` by hand and restarting works too.
+Recovery: **uninstall** the plugin on the **Plugins** page, **install** it again with the version in the package name (for example `dsh-packycode-api@1.6.2`), then quit and reopen the desktop application. Uninstall runs `pnpm remove` and deletes the whole package directory; reinstalling or clicking **Update** only rewrites files and keeps the leftover tree. Deleting that `node_modules` by hand and restarting works too.
 
 **Right after a first install, every card in Settings shows `transport failure for /packycode-api/…: HTTP 405`?** The installed version is 1.1.6 or earlier, usually because only the bare package name was entered: the install prompt shows the newest version, but pnpm installs the newest one published at least 24 hours ago (see **Install the plugin**). Those older versions can register their settings channel only after DSH restarts and rebuilds its `connection` service. So right after a first install `/packycode-api` does not exist yet, requests fall through to the static page, and it answers 405; the model route and the settings panel itself load normally. From 1.1.7 on, a first install needs no restart. Check which version was installed:
 

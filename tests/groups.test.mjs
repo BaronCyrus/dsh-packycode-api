@@ -101,6 +101,9 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'gpt-6.2-sol': true,
     'gpt-6.2-astra': true,
     'hy4': false,
+    'gemini-4-carbon': false,
+    'gemini-4-hydrogen': false,
+    'gemini-4-neon': false,
     'claude-fable-5-2': false,
     'claude-opus-5-5': false,
     'claude-sonnet-5-5': false,
@@ -133,8 +136,6 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'gemini-4-carbon': false,
     'gemini-4-hydrogen': false,
     'gemini-4-neon': false,
-    'gemini-4-argon': false,
-    'gemini-3.8-flash': false,
     'claude-fable-5-2': false,
     'claude-opus-5-5': false,
     'claude-sonnet-5-5': false,
@@ -144,15 +145,15 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
 })
 
 test('Gemini coverage uses gateway evidence without guessing a token group', () => {
-  for (const id of ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash']) {
+  for (const id of ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']) {
     const { modelGroups } = parsePricing({
-      data: [{ model_name: id, enable_groups: ['fixture-gemini'] }],
+      data: [{ model_name: id, enable_groups: ['gemini'] }],
     })
-    assert.deepEqual(modelGroups[id], ['fixture-gemini'])
-    assert.equal(catalogCoverage({ groups: ['fixture-gemini'], modelGroups })[id], true)
+    assert.deepEqual(modelGroups[id], ['gemini'])
+    assert.equal(catalogCoverage({ groups: ['gemini'], modelGroups })[id], true)
     assert.equal(catalogCoverage({ groups: ['codex'], modelGroups })[id], false)
     assert.equal(catalogCoverage({ models: new Set([id]) })[id], true)
-    assert.equal(catalogCoverage({ groups: ['codex'] })[id], undefined)
+    assert.equal(catalogCoverage({ groups: ['codex'] })[id], false)
   }
 })
 
@@ -335,4 +336,32 @@ test('a key is passed over only on evidence, and the active pointer is never mov
   evidence['c:claude'] = true
   assert.equal(pickKeyForModel('claude', usable[1], usable, covers).id, 'c')
   assert.equal(pickKeyForModel('claude', undefined, usable, covers), undefined)
+})
+
+test('stale SLB listings cannot advertise retired Gemini models or grant a key Gemini coverage', () => {
+  const { modelGroups, descriptions } = parsePricing({
+    data: [
+      { model_name: 'gemini-4-carbon', enable_groups: ['gemini-slb', 'gemini'] },
+      { model_name: 'gemini-4-argon', enable_groups: ['gemini-slb'] },
+      { model_name: 'gemini-3.8-flash', enable_groups: ['gemini-slb'] },
+    ],
+    usable_group: { 'gemini-slb': 'retired', gemini: 'current' },
+  })
+  assert.deepEqual(modelGroups, { 'gemini-4-carbon': ['gemini'] })
+  assert.deepEqual(descriptions, { gemini: 'current' })
+  const models = new Set(['gemini-4-carbon'])
+  const old = parseSelectedGroups(REFUSAL(['gemini-slb', 'codex']))
+  assert.deepEqual(old, ['codex'])
+  assert.equal(catalogCoverage({ groups: old, modelGroups, models })['gemini-4-carbon'], false)
+  const mixed = parseSelectedGroups(REFUSAL(['gemini-slb', 'gemini', 'codex']))
+  assert.deepEqual(mixed, ['gemini', 'codex'])
+  assert.deepEqual(parseSelectedGroups('分组 gemini-slb/gemini 下模型 gemini-4-carbon 无可用渠道'), ['gemini'])
+  assert.equal(catalogCoverage({ groups: mixed, modelGroups, models })['gemini-4-carbon'], true)
+})
+
+test('a Gemini request prefers a covered key over an unread active key and never falls through to an excluded key', () => {
+  const keys = [{ id: 'old' }, { id: 'unknown' }, { id: 'current' }]
+  const covers = id => ({ current: true, old: false })[id]
+  assert.equal(pickKeyForModel('gemini-4-carbon', keys[1], keys, covers).id, 'current')
+  assert.equal(pickKeyForModel('gemini-4-neon', keys[0], keys.slice(0, 2), covers), undefined)
 })

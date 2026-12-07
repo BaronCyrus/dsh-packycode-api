@@ -18,7 +18,7 @@
  * and V4 Pro alike), Grok 4.7
  * (docs.x.ai/developers/grok-4-7), Hy4 (`high` or `no_think`, TokenHub's
  * deep-thinking page cloud.tencent.com/document/product/1823/131208), and
- * Gemini's single-model gateway presets as reported by Antigravity ACP.
+ * Gemini's gateway presets as reported by Antigravity ACP.
  *
  * @module dsh-packycode-api/catalog
  */
@@ -231,12 +231,14 @@ export const PACKYCODE_MODELS = Object.freeze([
     maxTokens: 64_000,
     thinkingLevelMap: HY4_LEVELS,
   }),
-  ...Object.entries(ANTIGRAVITY_MODELS).map(([id, { name, effort, maxOutputTokens }]) => Object.freeze({
+  ...Object.entries(ANTIGRAVITY_MODELS).map(([id, { name, efforts, maxOutputTokens }]) => Object.freeze({
     id, name, api: 'google-generative-ai', provider: PROVIDER, baseUrl: DEFAULT_API_HOST,
     reasoning: true, input: Object.freeze(['text', 'image']), cost: NO_COST,
     contextWindow: 1_048_576, maxTokens: maxOutputTokens,
-    // agy exposes one effort preset for each of these gateway model IDs.
-    thinkingLevelMap: Object.freeze({ off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null, [effort]: effort }),
+    thinkingLevelMap: Object.freeze({
+      off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null,
+      ...Object.fromEntries(efforts.map(level => [level, level])),
+    }),
   })),
   Object.freeze({
     // platform.claude.com/docs/en/models/fable-5-2/overview: 1M context (the

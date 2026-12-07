@@ -61,13 +61,13 @@ async function round() {
     await writeFile(inventory, reference, { mode: 0o600 })
     const adapter = createRouteAdapter({ ring, keys, antigravity: cli, resolveWorkingDirectory: () => cwd })
     const prepared = await adapter.prepareCall('packycode', model)
-    if (requestedEffort && requestedEffort !== prepared.model.reasoning.defaultEffort) throw new Error(`The CLI preset for ${model} is ${prepared.model.reasoning.defaultEffort}.`)
+    if (requestedEffort && !prepared.model.reasoning.efforts.some(level => level.id === requestedEffort)) throw new Error(`Unsupported thinking level for ${model}.`)
     const sessionId = randomUUID()
     const messages = []
     const turn = async text => {
       messages.push(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
       const builder = new BlockAssembler()
-      for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages, maxTokens: 4096, signal: AbortSignal.timeout(120_000) })) builder.push(chunk)
+      for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages, reasoningEffort: requestedEffort, maxTokens: 4096, signal: AbortSignal.timeout(120_000) })) builder.push(chunk)
       if (builder.finish?.kind !== 'stop') throw new Error(builder.finish?.failure?.message ?? 'Incomplete Antigravity turn.')
       messages.push(builder.message({ provider: 'packycode', model }))
       return builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('').trim()

@@ -21,10 +21,16 @@ assert.equal(settings.toolPermission, 'strict')
 assert.ok(process.argv.includes('--sandbox') && process.argv.includes('--include-default-customizations=false'))
 assert.ok(!process.argv.includes('--dangerously-skip-permissions'))
 if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
-const model = config.models.defaultModelId
-assert.equal(config.models.list.length, 1)
+const selected = config.models.defaultModelId
+const neon = /^gemini-4-neon-(low|medium|high|xhigh)$/u.exec(selected)
+const model = neon ? 'gemini-4-neon' : selected
+let effort = neon?.[1] ?? 'medium'
+const levels = ['low', 'medium', 'high', 'xhigh']
+const ids = neon ? levels.map(level => model + '-' + level) : [model]
+assert.deepEqual(config.models.list.map(entry => entry.modelId), ids)
+const configOptions = () => neon ? [{ id: 'thought_level', currentValue: effort, options: levels.map(value => ({ value })) }] : []
 const sessionId = 'fixture-session'
-let turns = 0, waiting, failAfterApproval = false, mode = 'default'
+let turns = 0, waiting, failAfterApproval = false, holdEffort = false, mode = 'default'
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
 const result = (id, data) => send({ id, result: data })
 const update = (sessionUpdate, text) => send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } } })
@@ -35,13 +41,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize') result(id, { protocolVersion: 1 })
   if (method === 'session/new') {
     assert.deepEqual(params.mcpServers, [])
-    result(id, { sessionId, modes: { currentModeId: 'default' }, models: { currentModelId: model, availableModels: [{ modelId: model }] } })
+    result(id, { sessionId, modes: { currentModeId: 'default' }, models: { currentModelId: selected, availableModels: ids.map(modelId => ({ modelId })) }, configOptions: configOptions() })
+  }
+  if (method === 'session/set_config_option') {
+    assert.equal(params.configId, 'thought_level')
+    assert.ok(neon && levels.includes(params.value))
+    if (!holdEffort) effort = params.value
+    result(id, { configOptions: configOptions() })
   }
   if (method === 'session/set_mode') { mode = params.modeId; result(id, {}) }
   if (method === 'session/prompt') {
     assert.ok(!existsSync(file))
     turns++
     const text = params.prompt.filter(block => block.type === 'text').map(b => b.text).join('\n')
+    holdEffort = text === 'hold current fixture effort'
     if (['permission', 'permission-error', 'cross-session'].includes(text)) {
       waiting = id
       failAfterApproval = text === 'permission-error'
@@ -55,7 +68,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       update('agent_thought_chunk', 'Thinking.')
       const images = params.prompt.filter(block => block.type === 'image').length
-      update('agent_message_chunk', JSON.stringify({ model, turns, text, images, mode, tokens: config.models.list[0].maxOutputTokens }))
+      update('agent_message_chunk', JSON.stringify({ model, effort, turns, text, images, mode, tokens: config.models.list[0].maxOutputTokens }))
       done(id)
     }
   }

@@ -11,6 +11,7 @@
 import * as react from 'react'
 
 import communityQr from '../docs/assets/qq-group.jpeg'
+import { ANTIGRAVITY_MODELS, GEMINI_GROUP } from './antigravity-models.js'
 import { en, zh } from './client-copy.js'
 import { STYLE } from './client-style.js'
 import { installImagePresentation, PackyCodeImagesCard, PackyCodeImageShortcut } from './client-images.jsx'
@@ -41,7 +42,7 @@ const MODEL_FAMILIES = [
   ['GPT', ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']],
   ['Grok', ['grok-4.7']],
   ['Hunyuan', ['hy4']],
-  ['Gemini', ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash']],
+  ['Gemini', Object.keys(ANTIGRAVITY_MODELS)],
   ['Claude', ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']],
   // Not in the picker: auto review's classifier.
   ['Jev', ['jev-1.14.0']],
@@ -242,7 +243,7 @@ function KeyGroups({ group, descriptions, loading, t }) {
         </div>
       )}
       <ClaudeRoute group={group} t={t} />
-      {(names.includes('gemini') || names.includes('gemini-slb')) && <p className="pkc-note">{t('keyAntigravityHint')}{' '}
+      {names.includes(GEMINI_GROUP) && <p className="pkc-note">{t('keyAntigravityHint')}{' '}
         <a className="pkc-link" href="https://docs.packyapi.com/docs/cli/9-antigravity.html" target="_blank" rel="noopener noreferrer">{t('agyInstallGuide')}</a>
       </p>}
       {group.stale !== undefined && <span className="pkc-meta">{t('groupsStale')}</span>}
@@ -508,12 +509,10 @@ function AccountsCard({ call, t }) {
 
 // ── model visibility ────────────────────────────────────────────────────────
 
-function ModelsCard({ call, rpc, t }) {
+function ModelsCard({ call, t }) {
   const [state, setState] = react.useState()
   const [busy, setBusy] = react.useState(false)
   const [error, setError] = react.useState()
-  const { state: gptState, busy: gptBusy, error: gptError, update: updateGptFast } = useGptFastState(rpc, true)
-  const gptFastLabelId = react.useId()
 
   react.useEffect(() => {
     let live = true
@@ -536,12 +535,6 @@ function ModelsCard({ call, rpc, t }) {
       .then(setState)
       .catch(failure => setError(clearMessage(failure)))
       .finally(() => setBusy(false))
-  }
-
-  const gptFastMode = gptState?.gptFastMode === true
-  const gptDisabled = gptBusy || gptState?.writable !== true
-  const toggleGptFast = next => {
-    if (!gptDisabled) updateGptFast(next)
   }
 
   return (
@@ -570,21 +563,6 @@ function ModelsCard({ call, rpc, t }) {
           {state.writable !== true && <p className="pkc-note">{t('searchNotWritable')}</p>}
         </>
       )}
-      {gptState !== undefined && (
-        <div className="pkc-toggle-row">
-          <div className="pkc-toggle-copy">
-            <span className="pkc-label" id={gptFastLabelId}>{t('gptFastToggle')}</span>
-            <p className="pkc-note">{t('gptFastHint')}</p>
-          </div>
-          <Toggle
-            checked={gptFastMode}
-            disabled={gptDisabled}
-            aria-labelledby={gptFastLabelId}
-            onChange={toggleGptFast}
-          />
-        </div>
-      )}
-      {gptError !== undefined && <p className="pkc-error" role="alert">{`${t('gptFastFailed')}: ${gptError}`}</p>}
       {error !== undefined && <p className="pkc-error" role="alert">{`${t('modelsFailed')}: ${error}`}</p>}
     </Card>
   )
@@ -1317,7 +1295,7 @@ function PackyCodeSection({ rpc, t }) {
       <PackyCodeImagesCard call={call} t={t} />
       <ClaudeCliCard call={call} t={t} />
       <AntigravityCliCard call={call} t={t} />
-      <ModelsCard call={call} rpc={rpc} t={t} />
+      <ModelsCard call={call} t={t} />
       <SearchCard call={call} t={t} />
       <AutoReviewCard call={call} t={t} />
       <AdvancedCard call={call} t={t} />

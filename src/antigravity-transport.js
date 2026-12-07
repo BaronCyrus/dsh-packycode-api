@@ -193,7 +193,10 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const policy = request.purpose ? {} : access(request)
     const toolsEnabled = typeof policy.approve === 'function' && typeof request.cwd === 'string' && isAbsolute(request.cwd)
     const fingerprint = createHash('sha256').update(apiKey).digest('hex')
-    const limit = ANTIGRAVITY_MODELS[model.id].maxOutputTokens
+    const spec = ANTIGRAVITY_MODELS[model.id]
+    const effort = options.reasoning ?? spec.defaultEffort
+    if (!spec.efforts.includes(effort)) throw new Error('Unsupported Antigravity thinking level.')
+    const limit = spec.maxOutputTokens
     const maxOutputTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0 ? Math.min(options.maxTokens, limit) : limit
     let entry = id === undefined ? undefined : sessions.get(id)
     if (entry?.busy) throw new Error('An Antigravity turn is already running in this session.')
@@ -218,11 +221,11 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const signal = options.signal ? AbortSignal.any([options.signal, entry.lifetime.signal]) : entry.lifetime.signal
     let approved = false
     try {
-      entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, maxOutputTokens, cwd: request.cwd, toolsEnabled, signal })
+      entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, effort, maxOutputTokens, cwd: request.cwd, toolsEnabled, signal })
       signal.throwIfAborted()
       output.start()
       const result = await entry.cli.prompt(blocks, {
-        ...policy, signal, update: output.update,
+        ...policy, effort, signal, update: output.update,
         permissionDecision(allowed) {
           approved ||= allowed
           output.permissionDecision(allowed)

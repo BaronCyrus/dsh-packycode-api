@@ -60,9 +60,16 @@ async function permission(params, turn) {
 }
 
 /** Starts in a private home. The gateway file is removed before the first prompt. */
-export async function openAntigravitySession({ binary, apiKey, model, maxOutputTokens, cwd, toolsEnabled, signal }) {
+export async function openAntigravitySession({ binary, apiKey, model, effort, maxOutputTokens, cwd, toolsEnabled, signal }) {
   if (!binary) throw new Error('未找到 Antigravity CLI。请在设置 → PackyCode → Antigravity CLI 安装后重试。 / Install Antigravity CLI under Settings → PackyCode.')
   if (!apiKey || !Object.hasOwn(ANTIGRAVITY_MODELS, model)) throw new Error('Antigravity requires a stored PackyCode key and a supported Gemini model.')
+  const spec = ANTIGRAVITY_MODELS[model]
+  if (!spec.efforts.includes(effort)) throw new Error('Unsupported Antigravity thinking level.')
+  // agy translates its Neon variant IDs to the same upstream model and the
+  // corresponding generationConfig.thinkingConfig.thinkingLevel.
+  const variants = spec.efforts.length > 1
+  const modelIds = variants ? spec.efforts.map(level => `${model}-${level}`) : [model]
+  const selected = variants ? `${model}-${effort}` : model
   signal.throwIfAborted()
   const home = await mkdtemp(join(tmpdir(), 'dsh-packy-agy-'))
   const workspace = cwd && isAbsolute(cwd) && toolsEnabled ? cwd : join(home, 'workspace')
@@ -107,7 +114,7 @@ export async function openAntigravitySession({ binary, apiKey, model, maxOutputT
     }), { mode: 0o600 })
     await writeFile(gatewayFile, JSON.stringify({
       gateway: { enabled: true, url: DEFAULT_API_HOST, wireProtocol: 'genai', apiKey, customHeaders: { 'x-goog-api-key': apiKey } },
-      models: { defaultModelId: model, list: [{ modelId: model, maxTokens: 1_048_576, maxOutputTokens, supportsImages: true }] },
+      models: { defaultModelId: selected, list: modelIds.map(modelId => ({ modelId, maxTokens: 1_048_576, maxOutputTokens, supportsImages: true })) },
     }), { mode: 0o600 })
     signal.throwIfAborted()
     child = spawn(binary, ['acp', '--sandbox', '--disable-telemetry', '--include-default-customizations=false', '--log-file', devNull], {
@@ -149,9 +156,13 @@ export async function openAntigravitySession({ binary, apiKey, model, maxOutputT
     if (hello?.protocolVersion !== 1) throw new Error('Antigravity CLI requires ACP v1.')
     const session = await call('session/new', { cwd: workspace, mcpServers: [] })
     const available = session?.models?.availableModels
-    if (!session?.sessionId || session.models?.currentModelId !== model || available?.length !== 1 || available[0].modelId !== model) {
+    if (!session?.sessionId || session.models?.currentModelId !== selected || !Array.isArray(available) || available.length !== modelIds.length
+      || !modelIds.every(id => available.some(item => item.modelId === id))) {
       throw new Error('Antigravity CLI did not load the isolated PackyCode model configuration.')
     }
+    const thinkingOption = session.configOptions?.find(option => option.id === 'thought_level' || option.id === 'thinking_level')
+    if (thinkingOption && thinkingOption.currentValue !== effort) throw new Error('Antigravity CLI did not select the requested thinking level.')
+    let currentEffort = effort
     sessionId = session.sessionId
     mode = session.modes?.currentModeId
     await unlink(gatewayFile)
@@ -171,6 +182,14 @@ export async function openAntigravitySession({ binary, apiKey, model, maxOutputT
           if (nextMode !== mode) {
             await call('session/set_mode', { sessionId, modeId: nextMode })
             mode = nextMode
+          }
+          if (turn.effort !== currentEffort) {
+            if (!thinkingOption?.options?.some(item => item.value === turn.effort)) throw new Error('Antigravity CLI does not offer the requested thinking level.')
+            const applied = await call('session/set_config_option', { sessionId, configId: thinkingOption.id, value: turn.effort })
+            if (applied?.configOptions?.find(item => item.id === thinkingOption.id)?.currentValue !== turn.effort) {
+              throw new Error('Antigravity CLI did not apply the requested thinking level.')
+            }
+            currentEffort = turn.effort
           }
           return await call('session/prompt', { sessionId, prompt: blocks })
         } finally {

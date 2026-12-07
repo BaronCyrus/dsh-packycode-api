@@ -84,12 +84,8 @@ test('model preferences are volatile, default to all models and expose only publ
   assert.deepEqual(reply.value.models.find(model => model.id === 'gemini-4-carbon'), {
     id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', selected: true,
   })
-  assert.deepEqual(reply.value.models.find(model => model.id === 'gemini-4-argon'), {
-    id: 'gemini-4-argon', name: 'Gemini 4 Argon', selected: true,
-  })
-  assert.deepEqual(reply.value.models.find(model => model.id === 'gemini-3.8-flash'), {
-    id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', selected: true,
-  })
+  assert.deepEqual(reply.value.models.filter(model => model.id.startsWith('gemini-')).map(model => model.id),
+    ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon'])
   assert.deepEqual(Object.keys(reply.value.models[0]).sort(), ['id', 'name', 'selected'])
   assert.deepEqual((await seen.adapter.listModels('packycode')).map(model => model.id), [...PACKYCODE_MODEL_IDS])
 })
@@ -128,7 +124,7 @@ test('a volatile edit elsewhere refreshes only once, without changing other sett
   changeHidden(['deepseek-flash', 'gpt-6.2-astra', 'deepseek-flash', 'future-model'])
   assert.equal(seen.notifications, 1, 'order, duplicates and unknown exclusions do not change the picker')
   assert.deepEqual(seen.updates, [])
-  assert.ok((await seen.adapter.listModels('packycode')).some(model => model.id === 'gemini-3.8-flash'), 'new models default to selected')
+  assert.ok((await seen.adapter.listModels('packycode')).some(model => model.id === 'gemini-4-neon'), 'new models default to selected')
   assert.ok((await seen.adapter.listModels('packycode')).some(model => model.id === 'gemini-4-carbon'), 'Carbon defaults to selected with existing preferences')
 })
 
@@ -163,7 +159,7 @@ for (const generation of ['0.1', '0.2']) {
 }
 
 test('legacy, missing and invalid preference values keep the default; volatile exclusions are read', () => {
-  for (const preference of [undefined, {}, { hiddenModels: null }, { hiddenModels: 'grok-4.7' }, { hiddenModels: ['retired-model'] }]) {
+  for (const preference of [undefined, {}, { hiddenModels: null }, { hiddenModels: 'grok-4.7' }, { hiddenModels: ['retired-model', 'gemini-4-argon', 'gemini-3.8-flash'] }]) {
     assert.deepEqual(readHiddenModels(preference), [])
   }
   assert.deepEqual(readHiddenModels({ hiddenModels: { get: () => ['grok-4.7', 'unknown'] } }), ['grok-4.7'])

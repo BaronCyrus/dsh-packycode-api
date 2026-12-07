@@ -12,6 +12,9 @@
  * @module dsh-packycode-api/key-chooser
  */
 
+import { LlmError } from '@deepseek-ai/dsh-llm'
+
+import { isAntigravityModel } from './antigravity-models.js'
 import { pickKeyForModel } from './groups.js'
 
 /** How long a request with a choice of keys waits for the first group reading. */
@@ -92,7 +95,7 @@ export function createKeyChooser({ ring, groups, onRotated, onSelected, logger, 
   }
 
   /**
-   * A Claude request's transport depends on its key's groups: wait at most
+   * Claude transport and Gemini coverage depend on the key's groups. Wait at most
    * `waitMs` for a reading that has them, whatever the number of keys. A key
    * the reading already covers only refreshes in the background, and one it
    * could not reach is read again once that reading's short TTL has passed.
@@ -137,6 +140,9 @@ export function createKeyChooser({ ring, groups, onRotated, onSelected, logger, 
       const current = snapshot.find(entry => entry.key === apiKey)
       if (current === undefined) return apiKey
       const chosen = pickKeyForModel(modelId, current, usable(), covers)
+      if (chosen === undefined && isAntigravityModel(modelId)) {
+        throw new LlmError('未找到已确认可用的 gemini 分组 Key。请在设置 → PackyCode 刷新分组，或添加覆盖该模型的对话 Key。', 'MISSING_CREDENTIAL')
+      }
       onSelected?.(modelId, chosen?.id ?? current.id)
       if (chosen?.switchedFrom !== undefined) {
         logger?.info?.('packycode-api: key %s cannot reach %s by its last group reading; this request uses key %s', current.id, modelId, chosen.id)

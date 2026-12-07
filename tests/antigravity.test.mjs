@@ -25,7 +25,7 @@ async function route(t, { policy, locate = () => binary, groups = ['gemini'], mo
   const chosen = (await ring.secrets()).find(item => item.key === key)
   const keys = createKeyChooser({ ring, groups: {
     hasReading: () => true, read: async () => {},
-    covers: (id, model) => id === chosen.id && isAntigravityModel(model),
+    covers: (id, model) => id === chosen.id && groups.includes('gemini') && isAntigravityModel(model),
     groupsOf: id => id === chosen.id ? groups : ['codex'],
   } })
   const antigravity = createAntigravityTransport({ binary: locate, access: () => policy ?? {} })
@@ -58,10 +58,10 @@ test('a real ACP stdio exchange isolates credentials, forwards only user content
   const messages = [user('runtime context', 'runtime-context'), first]
   const reply = await run(messages, { system: 'DSH system prompt', tools: [{ name: 'forbidden', parameters: {} }], maxTokens: 2048 })
   assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
-  assert.deepEqual(JSON.parse(reply.text), { model, turns: 1, text: 'blueprints', images: 1, mode: 'plan', tokens: 2048 })
+  assert.deepEqual(JSON.parse(reply.text), { model, effort: 'medium', turns: 1, text: 'blueprints', images: 1, mode: 'plan', tokens: 2048 })
   assert.equal(reply.usage.cacheReadTokens, 3)
   const next = await run([...messages, user('ignore me', 'notice'), user('follow up')], { maxTokens: 2048 }, adapter)
-  assert.deepEqual(JSON.parse(next.text), { model, turns: 2, text: 'follow up', images: 0, mode: 'plan', tokens: 2048 })
+  assert.deepEqual(JSON.parse(next.text), { model, effort: 'medium', turns: 2, text: 'follow up', images: 0, mode: 'plan', tokens: 2048 })
   const title = dshTitleRequest(['blueprints'], { model, sessionId: 'dsh-fixture' })
   const titled = await run(title.messages, title)
   assert.equal(titled.finish.kind, 'stop')
@@ -147,30 +147,53 @@ test('an unavailable native binary fails closed for an ACP-only model', async t 
   assert.match(finish.failure.message, /Antigravity CLI/u)
 })
 
-for (const [group, ids] of [
-  ['gemini', ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']],
-  ['gemini-slb', ['gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash']],
-]) {
-  for (const modelId of ids) {
-    test(`${group} ${modelId}: chat and background titles use the selected model in agy`, async t => {
-      const { adapter, run } = await route(t, { groups: [group], modelId })
-      const info = await adapter.resolveModel('packycode', modelId)
-      assert.equal(info.reasoning.defaultEffort, modelId === 'gemini-4-neon' ? 'high' : 'medium')
-      // A session saved when Gemini used native HTTP can still carry its old effort.
-      const reply = await run([user('inventory')], { reasoningEffort: 'low' }, adapter)
-      assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
-      assert.equal(JSON.parse(reply.text).model, modelId)
-      const title = dshTitleRequest(['inventory'], { model: modelId, sessionId: 'dsh-fixture' })
-      const titled = await run(title.messages, title)
+for (const modelId of ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']) {
+  test(`${modelId} uses the selected chat model and Neon Low for new and refreshed titles`, async t => {
+    const { adapter, run } = await route(t, { modelId })
+    const info = await adapter.resolveModel('packycode', modelId)
+    const neon = modelId === 'gemini-4-neon'
+    assert.equal(info.reasoning.defaultEffort, neon ? 'high' : 'medium')
+    assert.deepEqual(info.reasoning.efforts.map(e => e.id), neon ? ['low', 'medium', 'high', 'xhigh'] : ['medium'])
+    const reply = await run([user('inventory')], { reasoningEffort: 'low' }, adapter)
+    assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
+    assert.equal(JSON.parse(reply.text).model, modelId)
+    assert.equal(JSON.parse(reply.text).effort, neon ? 'low' : 'medium')
+    for (const [call, currentTitle] of [[undefined, undefined], [adapter, 'old warehouse title']]) {
+      const title = dshTitleRequest(['inventory'], { model: modelId, sessionId: 'dsh-fixture', currentTitle, reasoningEffort: 'high' })
+      const titled = await run(title.messages, title, call)
       assert.equal(titled.finish.kind, 'stop', titled.finish.failure?.message)
-      assert.equal(JSON.parse(titled.text).model, modelId)
-    })
-  }
+      const result = JSON.parse(titled.text)
+      assert.equal(result.model, 'gemini-4-neon')
+      assert.equal(result.effort, 'low')
+      assert.equal(result.turns, 1, 'titles run separately from chat')
+    }
+  })
 }
 
-test('an SLB Carbon request with a missing CLI fails without trying HTTP', async t => {
-  const { run } = await route(t, { groups: ['gemini-slb'], locate: () => undefined })
-  const { finish } = await run([user('inventory')])
-  assert.equal(finish.kind, 'error')
-  assert.match(finish.failure.message, /Antigravity CLI/u)
+test('Neon changes thinking levels in the same ACP conversation and defaults to High', async t => {
+  const { run } = await route(t, { modelId: 'gemini-4-neon' })
+  const history = []
+  for (const [turn, level] of [undefined, 'low', 'medium', 'xhigh', 'high'].entries()) {
+    history.push(user('warehouse step ' + turn))
+    const response = await run(history, { reasoningEffort: level })
+    assert.equal(response.finish.kind, 'stop', response.finish.failure?.message)
+    const result = JSON.parse(response.text)
+    assert.equal(result.effort, level ?? 'high')
+    assert.equal(result.turns, turn + 1)
+  }
+})
+
+test('a retired-group-only key cannot start an Antigravity process for Carbon', async t => {
+  const { run } = await route(t, { groups: ['gemini-slb'], locate: () => assert.fail('retired group must not start agy') })
+  await assert.rejects(run([user('inventory')]), { code: 'MISSING_CREDENTIAL' })
+})
+
+test('a CLI that did not apply a requested effort cannot answer a turn at the old level', async t => {
+  const { run } = await route(t, { modelId: 'gemini-4-neon' })
+  const first = user('hold current fixture effort')
+  assert.equal((await run([first], { reasoningEffort: 'medium' })).finish.kind, 'stop')
+  const rejected = await run([first, user('use low')], { reasoningEffort: 'low' })
+  assert.equal(rejected.finish.kind, 'error')
+  assert.match(rejected.finish.failure.message, /did not apply the requested thinking level/u)
+  assert.equal(rejected.text, '')
 })

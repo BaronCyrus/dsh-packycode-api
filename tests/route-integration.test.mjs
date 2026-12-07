@@ -141,20 +141,18 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
     ['gemini-4-carbon', 'Gemini 4 Carbon', 'medium'],
     ['gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'medium'],
     ['gemini-4-neon', 'Gemini 4 Neon', 'high'],
-    ['gemini-4-argon', 'Gemini 4 Argon', 'medium'],
-    ['gemini-3.8-flash', 'Gemini 3.8 Flash', 'medium'],
   ]) {
     const gemini = await adapter.resolveModel(PROVIDER, id)
     assert.equal(gemini.name, name)
     assert.equal(gemini.context.contextWindow, 1_048_576)
     assert.deepEqual([...gemini.inputModalities], ['text', 'image'])
-    assert.deepEqual(gemini.reasoning.efforts.map(level => level.id), [effort])
+    assert.deepEqual(gemini.reasoning.efforts.map(level => level.id), id === 'gemini-4-neon' ? ['low', 'medium', 'high', 'xhigh'] : [effort])
   }
 })
 
 test('a session set to a model that left the catalog is refused as an unknown model', async () => {
   const { adapter, reads } = route()
-  for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.6-sol']) {
+  for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash']) {
     await assert.rejects(async () => adapter.prepareCall(PROVIDER, model), { code: 'UNKNOWN_MODEL', message: `pi-ai provider "${PROVIDER}" has no configured model "${model}"` })
   }
   assert.deepEqual(reads, [])

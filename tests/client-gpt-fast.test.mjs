@@ -148,7 +148,6 @@ async function gptFastFixture(t, {
     modelsCard,
     modelMenu,
     composer,
-    settingsToggle: () => modelsCard().find(node => node.type === 'button' && node.props.role === 'switch'),
     menuRows: () => modelMenu().findAll(node => node.type === 'div' && node.props.className === 'pkc-menu-option'),
     menuSwitches: () => modelMenu().findAll(node => node.type === 'button' && node.props.role === 'switch'),
     menuInfoButtons: () => modelMenu().findAll(node => node.type === 'button' && node.props.className === 'pkc-menu-info'),
@@ -172,12 +171,21 @@ async function gptFastFixture(t, {
   }
 }
 
-test('Model-menu and Settings GPT Fast mode toggles default to off, stay in sync, and appear only for PackyCode GPT models', async t => {
+test('Settings only lists visible models and leaves the saved GPT Fast mode to the model menu', async t => {
+  const fx = await gptFastFixture(t, { initialModel: 'deepseek-flash', initialFast: true })
+  const card = fx.modelsCard()
+  assert.ok(card.findAll(node => node.type === 'input' && node.props.type === 'checkbox').length > 0)
+  assert.equal(card.findAll(node => node.props.role === 'switch').length, 0)
+  assert.doesNotMatch(text(card), /快速模式|Fast mode|service_tier/iu)
+  assert.equal(fx.calls.some(call => call.endpoint.startsWith('gpt/')), false)
+
+  await fx.selectModel('packycode', 'gpt-6.2-sol')
+  assert.equal(fx.menuSwitches()[0].props['aria-checked'], true)
+})
+
+test('the model menu toggles GPT Fast mode on and off for PackyCode GPT models', async t => {
   const fx = await gptFastFixture(t)
 
-  // Default OFF in both Settings and the model-selector root menu.
-  assert.ok(text(fx.modelsCard()).includes(zh.gptFastToggle))
-  assert.equal(fx.settingsToggle().props['aria-checked'], false)
   assert.equal(fx.menuRows().length, 1)
   assert.ok(text(fx.menuRows()[0]).includes(zh.gptFastMenuLabel))
   assert.equal(fx.menuSwitches().length, 1)
@@ -193,7 +201,6 @@ test('Model-menu and Settings GPT Fast mode toggles default to off, stay in sync
   assert.ok(fx.menuInfoButtons()[0].props['aria-describedby'])
   assert.equal(fx.calls.filter(call => call.endpoint === 'gpt/update').length, 0)
 
-  // Toggling the model-menu switch enables Fast mode and syncs the Settings switch.
   await act(async () => fx.menuSwitches()[0].props.onClick())
   await settle()
   assert.deepEqual(fx.calls.filter(call => call.endpoint === 'gpt/update').map(call => call.payload), [
@@ -201,7 +208,6 @@ test('Model-menu and Settings GPT Fast mode toggles default to off, stay in sync
   ])
   assert.equal(fx.menuSwitches()[0].props['aria-checked'], true)
   assert.equal(fx.menuSwitches()[0].props.disabled, false, 'busy must clear after sync event')
-  assert.equal(fx.settingsToggle().props['aria-checked'], true)
 
   // Reopening the model menu renders the cached state immediately before gpt/status resolves.
   const reopened = await fx.remountMenu()
@@ -209,15 +215,15 @@ test('Model-menu and Settings GPT Fast mode toggles default to off, stay in sync
   assert.equal(reopenedSwitch.props['aria-checked'], true)
   await settle()
 
-  // Toggling the Settings switch turns Fast mode back off and syncs the model-menu switch.
-  await act(async () => fx.settingsToggle().props.onClick())
+  // Turning it off in the reopened menu also updates the other mounted menu.
+  await act(async () => reopenedSwitch.props.onClick())
   await settle()
   assert.deepEqual(fx.calls.filter(call => call.endpoint === 'gpt/update').map(call => call.payload), [
     { gptFastMode: true },
     { gptFastMode: false },
   ])
-  assert.equal(fx.settingsToggle().props['aria-checked'], false)
-  assert.equal(fx.settingsToggle().props.disabled, false, 'busy must clear after sync event')
+  assert.equal(reopenedSwitch.props['aria-checked'], false)
+  assert.equal(reopenedSwitch.props.disabled, false, 'busy must clear after sync event')
   assert.equal(fx.menuSwitches()[0].props['aria-checked'], false)
 
   // Shown for every GPT catalog model; hidden for non-GPT models and other providers.
@@ -249,7 +255,6 @@ test('Model-menu GPT Fast mode switch respects locked and read-only states, repo
   assert.equal(lockedFx.menuSwitches()[0].props.disabled, true)
 
   const readOnly = await gptFastFixture(t, { writable: false })
-  assert.equal(readOnly.settingsToggle().props.disabled, true)
   assert.equal(readOnly.menuSwitches()[0].props.disabled, true)
 
   const failingToast = await gptFastFixture(t, { failUpdate: true, withReportFailure: true })

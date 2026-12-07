@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.2
+
+- Remove the duplicate GPT Fast mode control from **Settings → PackyCode → Visible models**. The model-menu switch continues to use the saved profile preference.
+- Retire Gemini 4 Argon, Gemini 3.8 Flash and the `gemini-slb` group. The `gemini` group serves Carbon, Hydrogen and Neon. [PackyCode model catalog](https://www.packyapi.ai/api/pricing)
+- Gemini 4 Neon now offers Low, Medium, High (the existing default) and Extra High. The official ACP client maps the selected preset to the base gateway model's `thinkingLevel`. New and refreshed Gemini titles always use Neon Low in an isolated session. [Google Antigravity model guide](https://antigravity.google/docs/models/?app=antigravity)
+- Validation: 628 tests passed. Verified all four Neon chat efforts and titles from all three Gemini models through the built route with official agy 1.5.25. A local capture confirmed the upstream model and thinking level, and a stored gemini key returned answers and titles from PackyCode.
+
 ## 1.6.1
 
 - Settings now includes a dedicated **Antigravity CLI** card next to Claude Code CLI, even when no key is configured. It shows the version and path of the executable used by the Gemini route. The official release is checked independently, and **Check again** picks up a manual install.
