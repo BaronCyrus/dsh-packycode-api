@@ -22,6 +22,8 @@ import { AUTO_REVIEW_MODELS, createJevReviewer, DEFAULT_AUTO_REVIEW_MODEL, RETIR
 import { createAutoReviewController } from './auto-review-controller.js'
 import { createBalanceReader } from './balance.js'
 import { createClaudeAgentBridge } from './claude-agent-tools.js'
+import { antigravityAccess, createAntigravityTransport } from './antigravity-transport.js'
+import { isAntigravityModel } from './antigravity-models.js'
 import { sessionUuid } from './claude-api.js'
 import { isClaudeCliOutdated } from './claude-binary.js'
 import { createClaudeCliManager, createClaudeLatestReader } from './claude-install.js'
@@ -177,7 +179,10 @@ export function apply(ctx, config) {
   const keys = createKeyChooser({ ring, groups, logger: ctx.logger, onRotated: () => balance.invalidate(),
     onSelected(model, keyId) {
       const turn = dispatchedTurn(model)
-      if (turn !== undefined) turn.keyId = keyId
+      if (turn !== undefined) {
+        turn.keyId = keyId
+        if (isAntigravityModel(model)) turn.transport = 'antigravity'
+      }
     },
   })
 
@@ -278,6 +283,14 @@ export function apply(ctx, config) {
     }),
     logger: ctx.logger,
   })
+  const antigravity = createAntigravityTransport({
+    access(request) {
+      let agent
+      try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return {} }
+      return antigravityAccess(agent, request.sessionId, serviceFor)
+    },
+  })
+  ctx.effect(() => () => antigravity.close(), 'packycode-api: Antigravity CLI processes')
   /** The agent a cc Claude request runs for, when the request is its own step. */
   const requestAgent = meta => {
     if (meta.purpose !== undefined) return undefined
@@ -310,7 +323,7 @@ export function apply(ctx, config) {
   const claudeTransportOf = keyId => claudeTransportFor({ groups: keyId === undefined ? undefined : groups.groupsOf(keyId) })
   /** Sessions whose running turn is Claude Code's; it may be waiting for DSH's tool results. */
   const cliTurns = new WeakSet()
-  ctx.on?.('session/disposed', session => runningTurns.delete(session.id))
+  ctx.on?.('session/disposed', session => { runningTurns.delete(session.id); antigravity.closeSession(session.id) })
   /** Read the active key's groups in the background, for the routes still to come. */
   const readGroupsSoon = () => { void keys.active().then(key => (key === undefined ? undefined : keys.awaitGroups?.(key.id))).catch(() => undefined) }
   // A session that opens reads them before its first turn needs them.
@@ -329,6 +342,7 @@ export function apply(ctx, config) {
     try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return }
     if (agent === undefined || agent.session !== session) return
     const next = nextModelOf(agent)
+    if (next.provider !== PROVIDER || !isAntigravityModel(next.model)) void antigravity.closeSession(session.id)
     if (next.provider === PROVIDER) runningTurns.set(session.id, { model: next.model })
     else runningTurns.delete(session.id)
     const route = next.provider === PROVIDER && isClaudeModel(next.model) ? claudeTransportOf(keys.idFor(next.model)) : undefined
@@ -344,14 +358,13 @@ export function apply(ctx, config) {
 
   // ── the model route ───────────────────────────────────────────────────────
 
-  // Every model runs DSH's native agent loop, except Claude on a cc key (or
-  // one whose groups are not read yet), where Claude Code is the agent; no
-  // other fallback exists.
+  // The official CLIs own their agent loops. DSH owns the native HTTP turns.
   const registration = ctx.llm.registerAdapter([PROVIDER], createRouteAdapter({
     ring, keys, fallbackSessionId, resolveAttachments: attachments,
     isModelVisible: modelSelection.isVisible,
     getRouteSettings: routeSettings.read,
     getGptFastMode: () => gptSettings.read().gptFastMode,
+    antigravity,
     claudeCli: Object.freeze({
       followsGroups: () => true,
       choose: ({ apiKey, model }) => {
@@ -532,7 +545,7 @@ export function apply(ctx, config) {
       const { keyId, transport, groupsKnown } = turn
       const compaction = transport === 'cli' ? cliTransport.compactionOf(sessionUuid(sessionId)) : undefined
       return {
-        selection: { keyId, ...(transport ? { transport, groupsKnown } : {}) },
+        selection: { keyId, ...(transport ? { transport } : {}), ...(groupsKnown === undefined ? {} : { groupsKnown }) },
         ...(compaction === undefined ? {} : { compaction }),
       }
     },
@@ -670,6 +683,8 @@ export { createImageController, readImagePreference } from './image-settings.js'
 export { createPackyCodeImageClient, createPackyCodeImageTool, decodeImagePng, IMAGE_TOOL_NAME, IMAGE_TIMEOUT_MS, MAX_IMAGE_BYTES, pngDimensions } from './images.js'
 export { assertApiKey, PackyCodeKeyRing } from './key-ring.js'
 export { createPackyCodeProvider, guardKeyRotation } from './provider.js'
+export { createAntigravityTransport } from './antigravity-transport.js'
+export { isAntigravityModel } from './antigravity-models.js'
 export { createPackyCodeProfile, createRouteAdapter, withoutReviewTemperature } from './route.js'
 export {
   createRouteSettingsController,

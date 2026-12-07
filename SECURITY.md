@@ -13,6 +13,11 @@
 - Balance requests carry a timeout (`AbortSignal.timeout`) and `redirect: 'error'`, and go only to the configured hosts plus the PackyAPI fallback host.
 - Model traffic goes to the configured model host through the plugin's pi-ai adapter. Protocol-specific compatibility headers are applied host-side; credentials remain scoped to the selected plugin key.
 
+## Antigravity requests
+
+- The official `agy acp` process receives a private temporary home. Its owner-only gateway file contains the selected plugin key and a single model at `https://cf.api.fan`. The plugin verifies the model selection and removes the file before sending the first prompt. The CLI receives an allowlist of environment variables and starts with telemetry and automatic updates disabled.
+- Interactive tools use the initiating DSH session's workspace and approval service. The plugin requests strict CLI permissions and accepts only an explicit one-time approval for the matching ACP session. Background requests use a temporary workspace with tools denied. Cancellation terminates the child, and session disposal removes its temporary home.
+
 ## Claude requests
 
 - Claude requests use one of two routes, chosen only by the request key's PackyCode groups: on keys in `cc`, and on a key whose groups are not read yet, this device's official Claude Code CLI carries out the session as the agent; every other key uses the plugin's HTTP Messages route with DSH's own agent. A turn that starts on the CLI finishes there. Neither route has any fallback to the other after a failure, to another provider, or to another credential.

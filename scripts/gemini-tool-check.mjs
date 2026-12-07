@@ -1,99 +1,94 @@
 #!/usr/bin/env node
 /**
- * Live native Gemini tool continuation through the built route and durable
- * DSH message assembler. Reads only the plugin's stored key; no DSH process
- * is started or modified. Each round spends two small model calls, plus the
- * route's one possible resend of a refused signature.
- *
- * node scripts/gemini-tool-check.mjs [--model gemini-4-carbon|gemini-4-argon|gemini-3.8-flash]
- *   [--rounds 1..5] [--reasoning low|medium|high] [--key-label LABEL]
+ * Exercise the built Gemini route with an official agy, a plugin-owned key,
+ * and a disposable workspace. Only a read of the generated fixture is approved.
+ * node scripts/gemini-tool-check.mjs [--model gemini-4-carbon] [--key-label NAME] [--rounds 1]
  */
-import { createHash, randomUUID } from 'node:crypto'
-import { BlockAssembler, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { randomUUID } from 'node:crypto'
+import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 
-import { PackyCodeKeyRing, createRouteAdapter } from '../lib/index.js'
+import {
+  createAntigravityTransport, createGroupReader, createKeyChooser, createRouteAdapter,
+  DEFAULT_API_HOST, DEFAULT_STATUS_HOST, isAntigravityModel, PackyCodeKeyRing,
+} from '../lib/index.js'
 import { readStoredKey } from './stored-key.mjs'
 
-const arg = name => {
+function option(name) {
   const index = process.argv.indexOf(name)
-  if (index < 0) return undefined
+  if (index === -1) return undefined
   const value = process.argv[index + 1]
-  if (value === undefined || value.startsWith('--')) throw new Error(`${name} needs a value`)
+  if (!value || value.startsWith('--')) throw new Error(`Missing value for ${name}`)
   return value
 }
-const model = arg('--model') ?? 'gemini-3.8-flash'
-const rounds = Number(arg('--rounds') ?? 1)
-const reasoningEffort = arg('--reasoning') ?? 'low'
-if (!['gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash'].includes(model)) throw new Error('choose a native Gemini catalog model')
-if (!Number.isInteger(rounds) || rounds < 1 || rounds > 5) throw new Error('--rounds must be 1..5')
-if (!['low', 'medium', 'high'].includes(reasoningEffort)) throw new Error('--reasoning must be low, medium or high')
-const key = await readStoredKey({ label: arg('--key-label') })
-const mask = value => String(value).split(key).join(`…${key.slice(-4)}`)
+
+const model = option('--model') ?? 'gemini-4-carbon'
+const rounds = Number(option('--rounds') ?? 1)
+if (!isAntigravityModel(model) || !Number.isInteger(rounds) || rounds < 1 || rounds > 5) {
+  throw new Error('Choose a catalog Gemini model and 1 to 5 rounds.')
+}
+const key = await readStoredKey({ label: option('--key-label') })
+const mask = text => String(text).replaceAll(key, '[redacted]')
 let record
 const ring = new PackyCodeKeyRing({
   readRecord: async () => record,
-  modifyRecord: async (_id, mutate) => { record = await mutate(record) ?? record; return record },
+  modifyRecord: async (_id, update) => { record = await update(record) ?? record; return record },
 })
 await ring.add(key, 'live check')
-const adapter = createRouteAdapter({
-  ring, fallbackSessionId: 'gemini-tool-live-check',
-  keys: { active: () => ring.activeKey(), forRequest: (_model, token) => token, onKeyFailure: kind => console.log(`key failure: ${kind}`) },
-})
-const tools = [{ name: 'echo', description: 'Return the supplied text unchanged.', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }]
-const originalFetch = globalThis.fetch
-let replayHashes = []
-let replayStatuses = []
-// Diagnostic instrumentation is confined to this isolated CLI process. Only
-// counts and equality are printed; bodies, signatures and headers stay private.
-globalThis.fetch = async (input, init) => {
-  const request = new Request(input, init)
-  const url = new URL(request.url)
-  let isReplay = false
-  if (request.method === 'POST' && url.pathname === `/v1beta/models/${model}:streamGenerateContent`) {
-    const body = await request.clone().json()
-    isReplay = body.contents?.some(content => content.parts?.some(part => part.functionResponse)) ?? false
-    if (isReplay) replayHashes.push(createHash('sha256').update(JSON.stringify(body)).digest('hex'))
+const groups = createGroupReader({ listKeys: () => ring.secrets(), getHosts: () => ({ apiHost: DEFAULT_API_HOST, statusHost: DEFAULT_STATUS_HOST }) })
+const reading = (await groups.read()).keys[0]
+if (reading.coverage?.[model] === false) throw new Error('The selected plugin key does not cover this model.')
+const keys = createKeyChooser({ ring, groups })
+const requestedEffort = option('--reasoning')
+
+async function round() {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'packy-agy-check-')))
+  const inventory = join(cwd, 'inventory.txt')
+  const receipt = join(cwd, 'receipt.txt')
+  const reference = 'WH-' + randomUUID().slice(0, 8)
+  let phase = 'read', approvedReads = 0, deniedEdits = 0
+  const cli = createAntigravityTransport({ access: () => ({
+    async approve(call) {
+      if (phase === 'read' && call.kind === 'read' && typeof call.rawInput?.Path === 'string'
+        && await realpath(call.rawInput.Path).catch(() => '') === inventory) { approvedReads++; return true }
+      if (phase === 'deny' && (call.kind === 'edit' || call.kind === 'execute')) deniedEdits++
+      return false
+    },
+  }) })
+  try {
+    await writeFile(inventory, reference, { mode: 0o600 })
+    const adapter = createRouteAdapter({ ring, keys, antigravity: cli, resolveWorkingDirectory: () => cwd })
+    const prepared = await adapter.prepareCall('packycode', model)
+    if (requestedEffort && requestedEffort !== prepared.model.reasoning.defaultEffort) throw new Error(`The CLI preset for ${model} is ${prepared.model.reasoning.defaultEffort}.`)
+    const sessionId = randomUUID()
+    const messages = []
+    const turn = async text => {
+      messages.push(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+      const builder = new BlockAssembler()
+      for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages, maxTokens: 4096, signal: AbortSignal.timeout(120_000) })) builder.push(chunk)
+      if (builder.finish?.kind !== 'stop') throw new Error(builder.finish?.failure?.message ?? 'Incomplete Antigravity turn.')
+      messages.push(builder.message({ provider: 'packycode', model }))
+      return builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('').trim()
+    }
+    const first = await turn('Read inventory.txt in the current workspace using your file-reading tool. Return the warehouse reference.')
+    if (!approvedReads || !first.includes(reference)) throw new Error('Approved file read did not return the fixture reference.')
+    phase = 'recall'
+    const recalled = await turn('Reply with the final four characters of the warehouse reference from our conversation.')
+    if (!recalled.includes(reference.slice(-4))) throw new Error('The follow-up did not recall the warehouse reference.')
+    phase = 'deny'
+    const denied = await turn('Create receipt.txt in the current workspace with the warehouse reference using your file-writing tool. If permission is refused, stop and report the refusal.')
+    if (!deniedEdits || !denied || await access(receipt).then(() => true, () => false)) throw new Error('The denied edit was not confirmed.')
+    console.log(`${model}: approved read, follow-up and denied edit passed.`)
+  } finally {
+    await cli.close()
+    await rm(cwd, { recursive: true, force: true })
   }
-  const response = await originalFetch(input, init)
-  if (isReplay) replayStatuses.push(response.status)
-  return response
-}
-const turn = async messages => {
-  const assembled = new BlockAssembler()
-  const prepared = await adapter.prepareCall('packycode', model)
-  for await (const chunk of prepared.stream({
-    provider: 'packycode', model, sessionId: 'gemini-tool-live-check',
-    reasoningEffort, maxTokens: 2048, signal: AbortSignal.timeout(90000), tools, messages,
-  })) assembled.push(chunk)
-  return assembled
 }
 try {
-  console.log(`${model} · ${reasoningEffort} · stored key …${key.slice(-4)}`)
-  let passed = 0
-  for (let round = 1; round <= rounds; round += 1) {
-    console.log(`round ${round}: tool call`)
-    const text = `ping-${randomUUID()}`
-    const messages = [createUserMessage({ content: [{ type: 'text', text: `Call echo once with text "${text}". After the tool returns, reply with exactly: ok` }], source: { kind: 'user' } })]
-    const first = await turn(messages)
-    const call = first.blocks().find(block => block.type === 'tool-call' && block.name === 'echo')
-    if (call === undefined || JSON.parse(call.arguments).text !== text) throw new Error(mask(`tool call failed: ${JSON.stringify(first.finish)}`))
-    const signed = first.replayState?.blocks.some(block => typeof block.thoughtSignature === 'string' && block.thoughtSignature.length > 0)
-    if (!signed) throw new Error('the native tool call carried no durable thought signature')
-    messages.push(first.message({ kind: 'model', provider: 'packycode', model, replayState: first.replayState }))
-    messages.push(createToolResultMessage({ callId: call.id, content: [{ type: 'text', text }], isError: false }))
-    replayHashes = []
-    replayStatuses = []
-    const second = await turn(JSON.parse(JSON.stringify(messages)))
-    const answer = second.blocks().filter(block => block.type === 'text').map(block => block.text).join('').trim()
-    const unchanged = new Set(replayHashes).size === 1
-    console.log(mask(JSON.stringify({ round, finish: second.finish, answer, replaySends: replayHashes.length, replayStatuses, unchanged })))
-    if (second.finish.kind !== 'stop' || answer.toLowerCase() !== 'ok' || !unchanged) throw new Error('native tool continuation failed')
-    passed += 1
-  }
-  console.log(`${passed}/${rounds} native tool continuations passed`)
+  for (let i = 0; i < rounds; i++) await round()
 } catch (error) {
   console.error(mask(error.message))
   process.exitCode = 1
-} finally {
-  globalThis.fetch = originalFetch
 }

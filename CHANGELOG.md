@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+- All five Gemini models now use the official Antigravity CLI over ACP. This includes Carbon on both `gemini` and `gemini-slb`, and Argon and Flash on `gemini-slb`. The catalog adds Hydrogen and Neon. Install `agy` on the DSH host before upgrading if you use Gemini. [PackyCode configuration](https://docs.packyapi.com/docs/cli/9-antigravity.html) · [Google ACP documentation](https://antigravity.google/docs/cli/acp/)
+- The gateway is configured at the PackyCode root with a single selected model and its stored key. ACP supplies the effort preset (Medium for Carbon, Hydrogen, Argon and Flash, High for Neon) and limits Carbon to 32,768 output tokens. Each of the other models supports 65,536. Background titles use the conversation model in an isolated CLI session.
+- CLI sessions stream text and thinking, handle images, and continue agent tool use under DSH approval. The old direct Gemini HTTP transport, request-signature rewrites and HTTP replay retry are retired.
+- Validated against PackyCode with a `gemini` key on macOS and official `agy 1.5.25`. Offline routing tests cover both groups, and the official CLI selected and called all five model IDs against a local test gateway.
+
 ## 1.5.5
 
 - **Periodic resetting keys now size their quota progress bar against the period limit.** PackyCode's `/api/usage/token/` resets `total_available` back to `quota_limit` on each cycle (`monthly`, `weekly`, `daily`, …) while `total_used` keeps accumulating across history. Computing the displayed total as `availableUsd + usedUsd` for every key made periodic keys drift downward month over month until even a freshly reset key could show a warning or red progress bar. Periodic keys with a positive `limitUsd` now use `limitUsd` as their displayed quota cap and progress denominator (`clamp(availableUsd / limitUsd, 0, 1)`), while non-resetting keys (`resetPeriod: 'never'` or `quota_limit: -1`) and keys without a positive period cap keep `availableUsd + usedUsd`.

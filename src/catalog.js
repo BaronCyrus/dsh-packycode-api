@@ -18,21 +18,19 @@
  * and V4 Pro alike), Grok 4.7
  * (docs.x.ai/developers/grok-4-7), Hy4 (`high` or `no_think`, TokenHub's
  * deep-thinking page cloud.tencent.com/document/product/1823/131208), and
- * Gemini 4 Carbon, 4 Argon and 3.8 Flash
- * (aistudio.google.com/docs/models/gemini-4-carbon and
- * ai.google.dev/gemini-api/docs/models/gemini-4-argon and gemini-3.8-flash).
+ * Gemini's single-model gateway presets as reported by Antigravity ACP.
  *
  * @module dsh-packycode-api/catalog
  */
 
 import { DEFAULT_API_HOST, PROVIDER } from './constants.js'
+import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
 
 /** pi-ai never reads this gateway's pricing; the harness zeroes cost anyway. */
 const NO_COST = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
 
 const RESPONSES_BASE = `${DEFAULT_API_HOST}/v1`
 const MESSAGES_BASE = DEFAULT_API_HOST
-const GEMINI_BASE = `${DEFAULT_API_HOST}/v1beta`
 
 /**
  * PackyCode's GPT route treats a function tool that names no `strict` as
@@ -109,9 +107,6 @@ const HY4_LEVELS = Object.freeze({
   xhigh: null,
   max: null,
 })
-
-/** Gemini 4 Carbon, 4 Argon and 3.8 Flash support low | medium | high, with no off. */
-const GEMINI_LEVELS = Object.freeze({ ...ALWAYS_THINKING_LEVELS, xhigh: null, max: null })
 
 export const PACKYCODE_MODELS = Object.freeze([
   Object.freeze({
@@ -236,57 +231,13 @@ export const PACKYCODE_MODELS = Object.freeze([
     maxTokens: 64_000,
     thinkingLevelMap: HY4_LEVELS,
   }),
-  Object.freeze({
-    // aistudio.google.com/docs/models/gemini-4-carbon: unified 1M context,
-    // 65,536 output per stream and low | medium | high thinking. PackyCode's
-    // key-scoped /v1/models lists only the native Gemini endpoint for Carbon.
-    id: 'gemini-4-carbon',
-    name: 'Gemini 4 Carbon',
-    api: 'google-generative-ai',
-    provider: PROVIDER,
-    baseUrl: GEMINI_BASE,
-    reasoning: true,
-    input: Object.freeze(['text', 'image']),
-    cost: NO_COST,
-    contextWindow: 1_048_576,
-    maxTokens: 65_536,
-    thinkingLevelMap: GEMINI_LEVELS,
-  }),
-  Object.freeze({
-    // ai.google.dev/gemini-api/docs/models/gemini-4-argon: unified 1M context
-    // and 65,536 output per stream; this route does no automatic continuation.
-    // PackyCode stopped serving it on 2026-10-27 and served it again by
-    // 2026-10-30, now listing an OpenAI endpoint too; it stays on the native
-    // protocol with Flash.
-    id: 'gemini-4-argon',
-    name: 'Gemini 4 Argon',
-    api: 'google-generative-ai',
-    provider: PROVIDER,
-    baseUrl: GEMINI_BASE,
-    reasoning: true,
-    input: Object.freeze(['text', 'image']),
-    cost: NO_COST,
-    contextWindow: 1_048_576,
-    maxTokens: 65_536,
-    thinkingLevelMap: GEMINI_LEVELS,
-  }),
-  Object.freeze({
-    // ai.google.dev/gemini-api/docs/models/gemini-3.8-flash: 1,048,576 input
-    // and 65,536 output per stream; this route does no automatic
-    // continuation. Keep it on the native protocol, including image and
-    // signature replay.
-    id: 'gemini-3.8-flash',
-    name: 'Gemini 3.8 Flash',
-    api: 'google-generative-ai',
-    provider: PROVIDER,
-    baseUrl: GEMINI_BASE,
-    reasoning: true,
-    input: Object.freeze(['text', 'image']),
-    cost: NO_COST,
-    contextWindow: 1_048_576,
-    maxTokens: 65_536,
-    thinkingLevelMap: GEMINI_LEVELS,
-  }),
+  ...Object.entries(ANTIGRAVITY_MODELS).map(([id, { name, effort, maxOutputTokens }]) => Object.freeze({
+    id, name, api: 'google-generative-ai', provider: PROVIDER, baseUrl: DEFAULT_API_HOST,
+    reasoning: true, input: Object.freeze(['text', 'image']), cost: NO_COST,
+    contextWindow: 1_048_576, maxTokens: maxOutputTokens,
+    // agy exposes one effort preset for each of these gateway model IDs.
+    thinkingLevelMap: Object.freeze({ off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null, [effort]: effort }),
+  })),
   Object.freeze({
     // platform.claude.com/docs/en/models/fable-5-2/overview: 1M context (the
     // default and the maximum) and 128K output; thinking is always on and

@@ -131,6 +131,8 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'grok-4.7': false,
     'hy4': false,
     'gemini-4-carbon': false,
+    'gemini-4-hydrogen': false,
+    'gemini-4-neon': false,
     'gemini-4-argon': false,
     'gemini-3.8-flash': false,
     'claude-fable-5-2': false,
@@ -142,7 +144,7 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
 })
 
 test('Gemini coverage uses gateway evidence without guessing a token group', () => {
-  for (const id of ['gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash']) {
+  for (const id of ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash']) {
     const { modelGroups } = parsePricing({
       data: [{ model_name: id, enable_groups: ['fixture-gemini'] }],
     })

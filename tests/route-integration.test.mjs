@@ -137,20 +137,19 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
   assert.deepEqual(hy4.reasoning.efforts.map(effort => effort.id), ['off', 'high'])
   assert.equal(hy4.reasoning.defaultEffort, DEFAULT_REASONING_LEVEL)
 
-  for (const [id, name] of [['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-4-argon', 'Gemini 4 Argon']]) {
+  for (const [id, name, effort] of [
+    ['gemini-4-carbon', 'Gemini 4 Carbon', 'medium'],
+    ['gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'medium'],
+    ['gemini-4-neon', 'Gemini 4 Neon', 'high'],
+    ['gemini-4-argon', 'Gemini 4 Argon', 'medium'],
+    ['gemini-3.8-flash', 'Gemini 3.8 Flash', 'medium'],
+  ]) {
     const gemini = await adapter.resolveModel(PROVIDER, id)
     assert.equal(gemini.name, name)
     assert.equal(gemini.context.contextWindow, 1_048_576)
     assert.deepEqual([...gemini.inputModalities], ['text', 'image'])
-    assert.deepEqual(gemini.reasoning.efforts.map(effort => effort.id), ['low', 'medium', 'high'])
-    assert.equal(gemini.reasoning.defaultEffort, DEFAULT_REASONING_LEVEL)
+    assert.deepEqual(gemini.reasoning.efforts.map(level => level.id), [effort])
   }
-  const flash = await adapter.resolveModel(PROVIDER, 'gemini-3.8-flash')
-  assert.equal(flash.name, 'Gemini 3.8 Flash')
-  assert.equal(flash.context.contextWindow, 1_048_576)
-  assert.deepEqual([...flash.inputModalities], ['text', 'image'])
-  assert.deepEqual(flash.reasoning.efforts.map(effort => effort.id), ['low', 'medium', 'high'])
-  assert.equal(flash.reasoning.defaultEffort, DEFAULT_REASONING_LEVEL)
 })
 
 test('a session set to a model that left the catalog is refused as an unknown model', async () => {

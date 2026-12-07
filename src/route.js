@@ -1,6 +1,5 @@
 /**
- * The HTTP model route: the pi-ai provider profile and the adapter that
- * serves every catalog model over HTTP with the ring's keys.
+ * The pi-ai profile and adapter for PackyCode's HTTP and official CLI routes.
  *
  * @module dsh-packycode-api/route
  */
@@ -9,11 +8,11 @@ import { createUserMessage, LlmError, QUOTA_EXCEEDED_CODE, resolveRetryPolicy } 
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 
 import { isOfficialReviewRequest } from './auto-review.js'
+import { ANTIGRAVITY_MODELS, isAntigravityModel } from './antigravity-models.js'
 import { isClaudeModel } from './claude-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
 import { DEFAULT_REASONING_LEVEL, DISPLAY_NAME, PLUGIN_ID, PROVIDER } from './constants.js'
 import { classifyUpstreamServerError, classifyUpstreamStreamInterruption, classifyTestMessagePolicy, TEST_MESSAGE_POLICY_CODE } from './failures.js'
-import { guardGeminiReplay } from './gemini-replay.js'
 import { createPackyCodeProvider, guardKeyRotation } from './provider.js'
 import { currentRequest, withRequestContext } from './request-context.js'
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, readRouteSettings } from './route-settings.js'
@@ -35,8 +34,6 @@ const REQUEST_LIMITS = Object.freeze({
 const TITLE_MODELS = Object.freeze({
   'deepseek-v4-pro': 'deepseek-flash',
   'gpt-6.2-astra': 'gpt-6.2-sol',
-  'gemini-4-carbon': 'gemini-3.8-flash',
-  'gemini-4-argon': 'gemini-3.8-flash',
   'claude-fable-5-2': 'claude-haiku-5-5',
   'claude-opus-5-5': 'claude-haiku-5-5',
   'claude-sonnet-5-5': 'claude-haiku-5-5',
@@ -180,16 +177,17 @@ function workingDirectoryOf(resolveWorkingDirectory, sessionId) {
  * Each request resolves the active key, then runs on the key the chooser picks
  * for its model; a key-level failure in the stream moves that key aside. A
  * Claude request on a key whose group only serves the official client is sent
- * by the Claude Code CLI (`claudeCli`); everything else is plain HTTP.
+ * by the Claude Code CLI. The Gemini group runs its models in Antigravity.
  * @param options - the key ring and chooser, the session id used when a caller
  *   supplies none, the attachment store image input is read from, an optional
  *   synchronous resolver for the initiating session's exact cwd, and the
  *   optional Claude Code CLI transport selector.
  * @returns a `PiAiAdapter` serving the `packycode` route.
  */
-export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, claudeCli }) {
+export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, claudeCli, antigravity }) {
   const raw = createPackyCodeProvider({
     claudeCli,
+    antigravity,
     // Session titles run in the background; leave them at standard pricing.
     gptFastMode: () => getGptFastMode?.() === true && currentRequest()?.purpose !== 'session-title',
   })
@@ -209,7 +207,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
   }
   const guarded = method => (model, context, options) => {
     const routed = requestOptions(model, options)
-    const stream = guardGeminiReplay(() => raw[method](model, context, routed), { model, context, signal: routed?.signal })
+    const stream = raw[method](model, context, routed)
     return guardKeyRotation(stream, { key: routed?.apiKey, onKeyFailure: keys.onKeyFailure })
   }
   const provider = Object.freeze({ ...raw, stream: guarded('stream'), streamSimple: guarded('streamSimple') })
@@ -233,6 +231,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
    * user's own (DSH's messages carry their sources only up to here).
    */
   const inContext = (options, send) => {
+    const gemini = ANTIGRAVITY_MODELS[options.model]
     const clarified = clarifyWorkingDirectory(withoutReviewTemperature(options), resolveWorkingDirectory)
     const cwd = workingDirectoryOf(resolveWorkingDirectory, options.sessionId)
     const checkpoint = isClaudeModel(options.model) && Array.isArray(options.messages)
@@ -240,23 +239,36 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       : undefined
     const context = {
       model: options.model,
+      ...(gemini ? { messages: options.messages } : {}),
       ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
       ...(options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(typeof checkpoint === 'string' ? { checkpoint } : {}),
       ...(isClaudeModel(options.model) ? { userText: forwardedUserText(options.messages) } : {}),
     }
-    return classifyRouteFailures(withRequestContext(context, send(clarified)))
+    const routed = gemini ? { ...clarified, reasoningEffort: gemini.effort } : clarified
+    return classifyRouteFailures(withRequestContext(context, send(routed)))
+  }
+
+  function geminiModelInfo(info) {
+    if (!isAntigravityModel(info.id)) return info
+    const id = ANTIGRAVITY_MODELS[info.id].effort
+    return { ...info, reasoning: { efforts: [{ id, name: id === 'high' ? 'High' : 'Medium' }], defaultEffort: id } }
   }
 
   // Visibility affects discovery only. Resolution and prepared/in-flight
   // turns still use the complete catalog, including a now-hidden model.
   return new (class extends PiAiAdapter {
+    async resolveModel(provider, model, signal) {
+      return geminiModelInfo(await super.resolveModel(provider, model, signal))
+    }
+
     async prepareCall(provider, model, signal) {
       const prepared = await super.prepareCall(provider, model, signal)
       const title = TITLE_MODELS[model]
       return {
         ...prepared,
+        model: geminiModelInfo(prepared.model),
         stream: options => options.purpose === 'session-title' && (title !== undefined || model === 'claude-haiku-5-5')
           ? this.stream(options)
           : inContext(options, routedOptions => prepared.stream(routedOptions)),

@@ -5,7 +5,7 @@
  * Drives the *built* host bundle against the real PackyCode gateway with the
  * key already stored in the DSH credentials file, through the same route the
  * plugin registers (`createRouteAdapter` over a key chooser and group reader):
- * it reads the balance and the key's groups, streams one answer per HTTP
+ * it reads the balance and the key's groups, streams one answer per catalog
  * model, rehearses rotation with a deliberately invalid key in front of the
  * real one, reports how the host adapter classifies a key rejection — the
  * classification the harness's retry policy reads — and answers DSH's official
@@ -21,9 +21,9 @@
  * than the default run.
  * `--with-gpt-fast` runs one GPT fast-mode (`service_tier: "priority"`) turn
  * per GPT model (or the selected `--model`) through the built route adapter.
- * `--model` limits the run to one HTTP model, its balance/groups and optional
+ * `--model` limits the run to one catalog model, its balance/groups and optional
  * vision checks, skipping unrelated rotation/search/RPC checks.
- * `--with-vision` checks DeepSeek Flash (or the selected HTTP model, which must
+ * `--with-vision` checks DeepSeek Flash (or the selected catalog model, which must
  * take images) with two color images through the host's attachment service;
  * the prompt hides the colors. Those turns run at the least effort the model
  * offers, as DSH's titles do: they check that the image arrives and is read,
@@ -54,12 +54,14 @@ import {
   createPackyCodeRpc,
   createPackyCodeSearchProvider,
   createRouteAdapter,
+  createAntigravityTransport,
 } from '../lib/index.js'
 
 const PROVIDER = 'packycode'
 const SESSION_ID = 'live-check-session'
 const HOSTS = Object.freeze({ apiHost: 'https://cf.api.fan', statusHost: 'https://www.packyapi.ai' })
-const HTTP_MODELS = [...PACKYCODE_MODEL_IDS]
+const CHECK_MODELS = [...PACKYCODE_MODEL_IDS]
+const antigravity = createAntigravityTransport()
 
 /** In-memory stand-in for the DSH credential-record service. */
 function fakeCredentials() {
@@ -101,7 +103,7 @@ async function routeWith(entries, { groupReader, resolveAttachments, getGptFastM
   for (const [key, label] of entries) await ring.add(key, label)
   const groups = groupReader ?? createGroupReader({ listKeys: () => ring.secrets(), getHosts: () => HOSTS })
   const keys = createKeyChooser({ ring, groups, logger })
-  const adapter = createRouteAdapter({ ring, keys, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode })
+  const adapter = createRouteAdapter({ ring, keys, antigravity, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode })
   return { ring, groups, keys, adapter }
 }
 
@@ -141,7 +143,7 @@ const describe = ({ answer, finish }) => (finish?.kind === 'stop'
 async function main() {
   const modelIndex = process.argv.indexOf('--model')
   const selectedModel = modelIndex < 0 ? undefined : process.argv[modelIndex + 1]
-  if (modelIndex >= 0 && !HTTP_MODELS.includes(selectedModel)) throw new Error('--model needs a catalog HTTP model id')
+  if (modelIndex >= 0 && !CHECK_MODELS.includes(selectedModel)) throw new Error('--model needs a catalog model id')
   if (process.argv.includes('--with-vision') && selectedModel !== undefined
     && !PACKYCODE_MODELS.find(model => model.id === selectedModel).input.includes('image')) {
     throw new Error(`--with-vision needs a model that takes images; ${selectedModel} takes text only`)
@@ -172,7 +174,8 @@ async function main() {
     }
   }
   const checkVision = async model => {
-    const [reasoningEffort] = getSupportedThinkingLevels(PACKYCODE_MODELS.find(item => item.id === model))
+    const info = await route.adapter.resolveModel(PROVIDER, model)
+    const reasoningEffort = info.reasoning?.efforts?.[0]?.id ?? getSupportedThinkingLevels(PACKYCODE_MODELS.find(item => item.id === model))[0]
     for (const color of ['red', 'blue']) {
       visionFixture = createVisionFixture(color)
       const result = await turn(route.adapter, model,
@@ -200,8 +203,8 @@ async function main() {
   console.log(`   reaches: ${Object.entries(entry.coverage).map(([id, ok]) => `${ok ? '✓' : '✗'} ${id}`).join('  ')}`)
   console.log(`   projection carries key material: ${JSON.stringify(groups).includes(key) ? 'YES (bug)' : 'no'}\n`)
 
-  console.log('3) one answer per HTTP model, through the registered route')
-  for (const id of selectedModel === undefined ? HTTP_MODELS : [selectedModel]) {
+  console.log('3) one answer per model, through the registered route')
+  for (const id of selectedModel === undefined ? CHECK_MODELS : [selectedModel]) {
     const scenario = id.startsWith('claude-') ? createBusinessScenario('text') : undefined
     const result = await turn(route.adapter, id, scenario?.prompt)
     console.log(`   ${id.padEnd(16)} ${mask(describe(result))}`)
@@ -220,7 +223,7 @@ async function main() {
   }
   if (process.argv.includes('--with-gpt-fast')) {
     console.log('\n3b) GPT fast mode through the registered route')
-    await checkGptFast(HTTP_MODELS.filter(isGptResponsesModel))
+    await checkGptFast(CHECK_MODELS.filter(isGptResponsesModel))
   }
 
   console.log('\n4) an invalid key in front of the real one')
@@ -336,4 +339,4 @@ async function main() {
   }
 }
 
-await main()
+try { await main() } finally { await antigravity.close() }

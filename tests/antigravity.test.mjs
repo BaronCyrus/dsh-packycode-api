@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+
+import { locateAntigravity } from '../src/antigravity-acp.js'
+import { isAntigravityModel } from '../src/antigravity-models.js'
+import { createKeyChooser } from '../src/key-chooser.js'
+import { antigravityAccess, createAntigravityTransport } from '../src/antigravity-transport.js'
+import { PackyCodeKeyRing } from '../src/key-ring.js'
+import { createRouteAdapter } from '../src/route.js'
+import { createVisionFixture } from '../scripts/vision-fixture.mjs'
+import { fakeCredentials } from './helpers.mjs'
+import { dshTitleRequest } from './fixtures/dsh-session-title.mjs'
+
+const binary = fileURLToPath(new URL('fixtures/fake-agy.mjs', import.meta.url))
+const model = 'gemini-4-carbon'
+const key = 'sk-fixture-agy-only'
+const user = (text, kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }] })
+
+async function route(t, { policy, locate = () => binary, groups = ['gemini'], modelId = model } = {}) {
+  const ring = new PackyCodeKeyRing(fakeCredentials())
+  await ring.add('sk-fixture-other', 'other')
+  await ring.add(key, 'Gemini key')
+  const chosen = (await ring.secrets()).find(item => item.key === key)
+  const keys = createKeyChooser({ ring, groups: {
+    hasReading: () => true, read: async () => {},
+    covers: (id, model) => id === chosen.id && isAntigravityModel(model),
+    groupsOf: id => id === chosen.id ? groups : ['codex'],
+  } })
+  const antigravity = createAntigravityTransport({ binary: locate, access: () => policy ?? {} })
+  t.after(() => antigravity.close())
+  t.mock.method(globalThis, 'fetch', () => assert.fail('no HTTP fallback for this key'))
+  const image = createVisionFixture('red')
+  const adapter = createRouteAdapter({
+    ring, antigravity, resolveWorkingDirectory: () => process.cwd(), resolveAttachments: () => image.attachments,
+    keys,
+  })
+  const prepared = await adapter.prepareCall('packycode', modelId)
+  async function run(messages, options = {}, call = prepared) {
+    const builder = new BlockAssembler()
+    for await (const event of call.stream({ provider: 'packycode', model: modelId, sessionId: 'dsh-fixture', messages, ...options })) builder.push(event)
+    return { finish: builder.finish, usage: builder.usage, text: builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('') }
+  }
+  return { adapter, image, run }
+}
+
+test('the CLI is discovered in the official Windows installation directory', () => {
+  assert.equal(locateAntigravity({ platform: 'win32', home: 'C:\\Users\\test', env: {}, exists: () => true }), 'C:\\Users\\test\\AppData\\Local\\agy\\bin\\agy.exe')
+})
+
+test('a real ACP stdio exchange isolates credentials, forwards only user content and resumes one DSH session', async t => {
+  const ambient = process.env.GEMINI_API_KEY
+  process.env.GEMINI_API_KEY = 'ambient-fixture'
+  t.after(() => { if (ambient === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = ambient })
+  const { adapter, run, image } = await route(t, { policy: { approve: () => false, plan: true } })
+  const first = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'blueprints' }, image.block] })
+  const messages = [user('runtime context', 'runtime-context'), first]
+  const reply = await run(messages, { system: 'DSH system prompt', tools: [{ name: 'forbidden', parameters: {} }], maxTokens: 2048 })
+  assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
+  assert.deepEqual(JSON.parse(reply.text), { model, turns: 1, text: 'blueprints', images: 1, mode: 'plan', tokens: 2048 })
+  assert.equal(reply.usage.cacheReadTokens, 3)
+  const next = await run([...messages, user('ignore me', 'notice'), user('follow up')], { maxTokens: 2048 }, adapter)
+  assert.deepEqual(JSON.parse(next.text), { model, turns: 2, text: 'follow up', images: 0, mode: 'plan', tokens: 2048 })
+  const title = dshTitleRequest(['blueprints'], { model, sessionId: 'dsh-fixture' })
+  const titled = await run(title.messages, title)
+  assert.equal(titled.finish.kind, 'stop')
+  assert.match(JSON.parse(titled.text).text, /blueprints/u)
+  assert.equal(JSON.parse(titled.text).turns, 1, 'background titles have their own CLI session')
+})
+
+test('DSH decides single-use requests; foreign sessions, missing approval and rejection cannot approve', async t => {
+  let allowed = true
+  const seen = []
+  const { run } = await route(t, { policy: { approve(call) { seen.push(call); return allowed } } })
+  assert.equal((await run([user('permission')])).text, 'once')
+  allowed = false
+  assert.match((await run([user('permission')])).text, /declined/u)
+  assert.equal((await run([user('cross-session')])).text, 'cancelled')
+  assert.equal(seen.length, 2)
+  assert.equal(seen[0].rawInput.path, 'inventory.txt')
+})
+
+test('headless calls deny ACP permission requests and redact CLI errors', async t => {
+  const { run } = await route(t)
+  assert.equal((await run([user('permission')])).text, 'cancelled')
+  const failure = await run([user('fixture error')])
+  assert.equal(failure.finish.kind, 'error')
+  assert.match(failure.finish.failure.message, /\[redacted\]/u)
+  assert.ok(!JSON.stringify(failure).includes(key))
+})
+
+test('only the initiating session can use its DSH plan and approval services', async () => {
+  const agent = { session: { id: 'initiator' } }
+  const calls = []
+  let outcome = 'rejected'
+  const serviceFor = (owner, name) => {
+    assert.equal(owner, agent)
+    if (name === 'planMode') return { get: () => ({ active: true }) }
+    if (name === 'approval') return { async request(input) { calls.push(input); return outcome } }
+  }
+  assert.deepEqual(antigravityAccess(agent, 'other-session', serviceFor), {})
+  assert.deepEqual(antigravityAccess(agent, 'initiator', () => undefined), {})
+  const policy = antigravityAccess(agent, 'initiator', serviceFor)
+  const controller = new AbortController()
+  const call = { title: 'Read receipt', rawInput: { path: 'receipt.txt' } }
+  assert.ok(policy.plan)
+  assert.equal(await policy.approve(call, controller.signal), false)
+  outcome = 'allowed-once'
+  assert.equal(await policy.approve(call, controller.signal), true)
+  assert.equal(calls[1].agent, agent)
+  assert.match(calls[1].displayReason.zh, /receipt\.txt/u)
+  controller.abort()
+  assert.equal(await policy.approve(call, controller.signal), false)
+  assert.equal(calls.length, 2)
+})
+
+test('an interrupted approved native action is never replayed on a retry of the same message', async t => {
+  const { run } = await route(t, { policy: { approve: () => true } })
+  const input = [user('permission-error')]
+  const first = await run(input)
+  assert.match(first.finish.failure.message, /after an approved tool action/u)
+  assert.equal(first.finish.failure.code, 'PI_AI_ERROR')
+  const retry = await run(input)
+  assert.match(retry.finish.failure.message, /already started an approved action/u)
+  assert.equal((await run([user('new turn')])).finish.kind, 'stop')
+})
+
+test('cancelling a turn awaiting DSH approval ends the process and ignores a late Allow', async t => {
+  const asked = Promise.withResolvers()
+  const decision = Promise.withResolvers()
+  const controller = new AbortController()
+  const { run } = await route(t, { policy: { approve() { asked.resolve(); return decision.promise } } })
+  const pending = run([user('permission')], { signal: controller.signal }).catch(e => e)
+  await asked.promise
+  controller.abort()
+  decision.resolve(true)
+  const result = await pending
+  assert.ok(result.finish?.kind === 'aborted' || result.code === 'ABORTED')
+  assert.equal(JSON.parse((await run([user('new turn')])).text).turns, 1)
+})
+
+test('an unavailable native binary fails closed for an ACP-only model', async t => {
+  const { run } = await route(t, { locate: () => undefined, modelId: 'gemini-4-neon' })
+  const { finish } = await run([user('hello')])
+  assert.equal(finish.kind, 'error')
+  assert.match(finish.failure.message, /Antigravity CLI/u)
+})
+
+for (const [group, ids] of [
+  ['gemini', ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']],
+  ['gemini-slb', ['gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash']],
+]) {
+  for (const modelId of ids) {
+    test(`${group} ${modelId}: chat and background titles use the selected model in agy`, async t => {
+      const { adapter, run } = await route(t, { groups: [group], modelId })
+      const info = await adapter.resolveModel('packycode', modelId)
+      assert.equal(info.reasoning.defaultEffort, modelId === 'gemini-4-neon' ? 'high' : 'medium')
+      // A session saved when Gemini used native HTTP can still carry its old effort.
+      const reply = await run([user('inventory')], { reasoningEffort: 'low' }, adapter)
+      assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
+      assert.equal(JSON.parse(reply.text).model, modelId)
+      const title = dshTitleRequest(['inventory'], { model: modelId, sessionId: 'dsh-fixture' })
+      const titled = await run(title.messages, title)
+      assert.equal(titled.finish.kind, 'stop', titled.finish.failure?.message)
+      assert.equal(JSON.parse(titled.text).model, modelId)
+    })
+  }
+}
+
+test('an SLB Carbon request with a missing CLI fails without trying HTTP', async t => {
+  const { run } = await route(t, { groups: ['gemini-slb'], locate: () => undefined })
+  const { finish } = await run([user('inventory')])
+  assert.equal(finish.kind, 'error')
+  assert.match(finish.failure.message, /Antigravity CLI/u)
+})

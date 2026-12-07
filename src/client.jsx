@@ -41,7 +41,7 @@ const MODEL_FAMILIES = [
   ['GPT', ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']],
   ['Grok', ['grok-4.7']],
   ['Hunyuan', ['hy4']],
-  ['Gemini', ['gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash']],
+  ['Gemini', ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash']],
   ['Claude', ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']],
   // Not in the picker: auto review's classifier.
   ['Jev', ['jev-1.14.0']],
@@ -242,6 +242,9 @@ function KeyGroups({ group, descriptions, loading, t }) {
         </div>
       )}
       <ClaudeRoute group={group} t={t} />
+      {(names.includes('gemini') || names.includes('gemini-slb')) && <p className="pkc-note">{t('keyAntigravityHint')}{' '}
+        <a className="pkc-link" href="https://docs.packyapi.com/docs/cli/9-antigravity.html" target="_blank" rel="noopener noreferrer">{t('agyInstallGuide')}</a>
+      </p>}
       {group.stale !== undefined && <span className="pkc-meta">{t('groupsStale')}</span>}
     </>
   )
@@ -1379,8 +1382,10 @@ function PackyCodeComposerQuota({ rpc, t, directory, sessionId, session }) {
   const selected = current?.selection ?? balance?.selection
   const keyId = selected === undefined ? balance?.activeId ?? balance?.keys?.find(entry => !entry.disabled)?.id : selected.keyId
   const row = ready ? balance.keys?.find(entry => entry.id === keyId) : undefined
-  const routeLabel = selected?.transport === 'http' ? t('keyClaudeHttp') : selected?.transport === 'cli'
-    ? t(selected.groupsKnown === false ? 'composerClaudeUnknown' : 'keyClaudeCli') : undefined
+  const routeLabel = ({
+    http: t('keyClaudeHttp'), cli: t(selected?.groupsKnown === false ? 'composerClaudeUnknown' : 'keyClaudeCli'),
+    antigravity: 'Antigravity CLI',
+  })[selected?.transport]
   // A key whose balance read failed is still usable; say the read failed
   // instead of claiming there is no key.
   return <>

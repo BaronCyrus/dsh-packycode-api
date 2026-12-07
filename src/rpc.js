@@ -15,6 +15,7 @@
 import { DEFAULT_API_HOST, DEFAULT_STATUS_HOST } from './constants.js'
 import { normalizeHost } from './hosts.js'
 import { claudeTransportFor, isClaudeModel } from './claude-transport.js'
+import { isAntigravityModel } from './antigravity-models.js'
 import { pickKeyForModel } from './groups.js'
 import { firstUsableKey } from './key-ring.js'
 import { DEFAULT_GROUP_WAIT_MS } from './key-chooser.js'
@@ -73,6 +74,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
     }
     const chosen = pickKeyForModel(model, firstUsableKey(state), usable, (id, name) => groups?.covers?.(id, name))
     if (!chosen) return {}
+    if (isAntigravityModel(model)) return { keyId: chosen.id, transport: 'antigravity' }
     if (!isClaudeModel(model)) return { keyId: chosen.id }
     const route = claudeTransportFor({ groups: groups?.groupsOf?.(chosen.id) })
     return { keyId: chosen.id, transport: route.transport, groupsKnown: route.reason === 'group' }

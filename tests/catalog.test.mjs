@@ -9,7 +9,7 @@ import { DEFAULT_API_HOST, DEFAULT_REASONING_LEVEL, PROVIDER } from '../src/cons
 const byId = id => PACKYCODE_MODELS.find(model => model.id === id)
 
 test('ships the configured model ids in picker order', () => {
-  assert.deepEqual([...PACKYCODE_MODEL_IDS], ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+  assert.deepEqual([...PACKYCODE_MODEL_IDS], ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
   for (const model of PACKYCODE_MODELS) assert.equal(model.provider, PROVIDER)
 })
 
@@ -69,21 +69,20 @@ test('pins each model to the protocol and base URL the gateway serves', () => {
   assert.equal(byId('hy4').baseUrl, `${DEFAULT_API_HOST}/v1`)
   assert.equal(byId('hy4').contextWindow, 1_024_000)
   assert.equal(byId('hy4').maxTokens, 64_000)
-  assert.equal(byId('gemini-4-carbon').name, 'Gemini 4 Carbon')
-  assert.equal(byId('gemini-4-carbon').api, 'google-generative-ai')
-  assert.equal(byId('gemini-4-carbon').baseUrl, `${DEFAULT_API_HOST}/v1beta`)
-  assert.equal(byId('gemini-4-carbon').contextWindow, 1_048_576)
-  assert.equal(byId('gemini-4-carbon').maxTokens, 65_536)
-  assert.equal(byId('gemini-4-argon').name, 'Gemini 4 Argon')
-  assert.equal(byId('gemini-4-argon').api, 'google-generative-ai')
-  assert.equal(byId('gemini-4-argon').baseUrl, `${DEFAULT_API_HOST}/v1beta`)
-  assert.equal(byId('gemini-4-argon').contextWindow, 1_048_576)
-  assert.equal(byId('gemini-4-argon').maxTokens, 65_536)
-  assert.equal(byId('gemini-3.8-flash').name, 'Gemini 3.8 Flash')
-  assert.equal(byId('gemini-3.8-flash').api, 'google-generative-ai')
-  assert.equal(byId('gemini-3.8-flash').baseUrl, `${DEFAULT_API_HOST}/v1beta`)
-  assert.equal(byId('gemini-3.8-flash').contextWindow, 1_048_576)
-  assert.equal(byId('gemini-3.8-flash').maxTokens, 65_536)
+  for (const [id, name, maxTokens] of [
+    ['gemini-4-carbon', 'Gemini 4 Carbon', 32_768],
+    ['gemini-4-hydrogen', 'Gemini 4 Hydrogen', 65_536],
+    ['gemini-4-neon', 'Gemini 4 Neon', 65_536],
+    ['gemini-4-argon', 'Gemini 4 Argon', 65_536],
+    ['gemini-3.8-flash', 'Gemini 3.8 Flash', 65_536],
+  ]) {
+    const model = byId(id)
+    assert.equal(model.name, name)
+    assert.equal(model.api, 'google-generative-ai')
+    assert.equal(model.baseUrl, DEFAULT_API_HOST)
+    assert.equal(model.contextWindow, 1_048_576)
+    assert.equal(model.maxTokens, maxTokens)
+  }
   // Anthropic traffic carries no /v1: the Anthropic client appends /v1/messages.
   for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
     assert.equal(byId(id).api, 'anthropic-messages')
@@ -102,19 +101,22 @@ test("offers each vendor's documented effort levels", () => {
   assert.deepEqual(getSupportedThinkingLevels(byId('grok-4.7')), ['low', 'medium', 'high', 'xhigh'])
   // TokenHub's deep-thinking page: Hy4 takes `reasoning_effort` high or no_think, nothing else.
   assert.deepEqual(getSupportedThinkingLevels(byId('hy4')), ['off', 'high'])
-  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-carbon')), ['low', 'medium', 'high'])
-  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-argon')), ['low', 'medium', 'high'])
-  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-3.8-flash')), ['low', 'medium', 'high'])
+  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-carbon')), ['medium'])
+  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-hydrogen')), ['medium'])
+  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-neon')), ['high'])
+  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-argon')), ['medium'])
+  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-3.8-flash')), ['medium'])
   for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
     assert.deepEqual(getSupportedThinkingLevels(byId(id)), ['low', 'medium', 'high', 'xhigh', 'max'])
   }
 })
 
-test('every model accepts the route default effort', () => {
+test('every model accepts its route default effort', () => {
   for (const model of PACKYCODE_MODELS) {
+    const level = model.id.startsWith('gemini-') && model.id !== 'gemini-4-neon' ? 'medium' : DEFAULT_REASONING_LEVEL
     assert.ok(
-      getSupportedThinkingLevels(model).includes(DEFAULT_REASONING_LEVEL),
-      `${model.id} must support ${DEFAULT_REASONING_LEVEL}`,
+      getSupportedThinkingLevels(model).includes(level),
+      `${model.id} must support ${level}`,
     )
   }
 })

@@ -1,0 +1,264 @@
+/** Adapt an official Antigravity agent session to the pi-ai stream DSH consumes. */
+import { createHash } from 'node:crypto'
+import { isAbsolute } from 'node:path'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
+
+import { locateAntigravity, openAntigravitySession } from './antigravity-acp.js'
+import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
+import { FORWARDED_SOURCES } from './claude-user-text.js'
+import { currentRequest } from './request-context.js'
+import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
+
+const IDLE_MS = 5 * 60_000
+const MAX_SESSIONS = 8
+const textOf = blocks => blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
+
+/** Resolve plan mode and one-time approvals in the initiating agent's DSH preset. */
+export function antigravityAccess(agent, sessionId, serviceFor) {
+  if (!agent?.session || String(agent.session.id) !== sessionId) return {}
+  const approval = serviceFor(agent, 'approval')
+  if (typeof approval?.request !== 'function') return {}
+  const plan = serviceFor(agent, 'planMode')?.get?.(agent)?.active === true
+  return {
+    plan,
+    async approve(call, signal) {
+      if (signal.aborted) return false
+      const description = [call.title, JSON.stringify(call.rawInput ?? call.content ?? call.locations ?? {})].filter(Boolean).join('\n')
+      const result = await approval.request({
+        agent, signal, toolName: 'antigravity', reason: description,
+        displayReason: { zh: `Antigravity 请求执行\n${description}`, en: `Antigravity requests permission\n${description}` },
+      })
+      return result === 'allowed-once' && !signal.aborted
+    },
+  }
+}
+
+/** Use DSH's source identities and pi-ai's prepared image bytes, never DSH's agent instructions or tools. */
+function conversationInput(context, request) {
+  const messages = request?.messages
+  if (!Array.isArray(messages)) throw new Error('Antigravity requires the DSH conversation input.')
+  const users = context.messages.filter(item => item.role === 'user')
+  if (users.length !== messages.filter(item => item.role === 'user').length) throw new Error('Could not match the Antigravity input to its DSH source.')
+  let index = 0
+  const history = []
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      const text = textOf(message.content)
+      if (text) history.push({ role: 'assistant', text })
+      continue
+    }
+    if (message.role !== 'user') continue
+    const prepared = users[index++].content
+    if (request.purpose !== 'session-title' && !FORWARDED_SOURCES.includes(message.source?.kind)) continue
+    const pictures = Array.isArray(prepared) ? prepared.filter(part => part.type === 'image') : []
+    let picture = 0
+    const blocks = []
+    for (const block of message.content) {
+      if (block.type === 'text' && block.text) blocks.push({ type: 'text', text: block.text })
+      if (block.type === 'image' && !block.offloaded) {
+        const part = pictures[picture++]
+        if (!part) throw new Error('Antigravity could not resolve the attached image.')
+        blocks.push({ type: 'image', data: part.data, mimeType: part.mimeType })
+      }
+    }
+    if (blocks.length) history.push({ role: 'user', id: message.id, blocks })
+  }
+  return history
+}
+
+function quotedHistory(history) {
+  return history.map(item => ({ role: item.role, text: item.text ?? textOf(item.blocks) }))
+}
+
+function promptBlocks(history, previous, purpose) {
+  const last = history.findLastIndex(message => message.role === 'user')
+  if (last < 0) throw new Error('Antigravity has no user message to answer.')
+  if (purpose === 'session-title') return [{
+    type: 'text', text: 'Give this conversation a short title in its own language. Reply with only the title. Conversation data:\n' + JSON.stringify(textOf(history[last].blocks)),
+  }]
+  if (purpose === 'compaction') return [{
+    type: 'text', text: 'Summarize the conversation so it can be continued.\n' + JSON.stringify(quotedHistory(history)),
+  }]
+  if (purpose) throw new Error('Antigravity does not support this DSH background request.')
+  if (last !== history.length - 1) throw new Error('Antigravity needs a new user message after the last assistant response.')
+  const at = previous === undefined ? -1 : history.findIndex(message => message.id === previous)
+  if (at === last) throw new Error('Antigravity has already answered this user message.')
+  if (at !== -1) return history.slice(at + 1).flatMap(message => message.blocks ?? [])
+  // A cold start (also after an idle eviction or a model switch) restores the
+  // visible conversation as quoted history. Earlier requests are never executed as turns.
+  const prior = history.slice(0, history.findLastIndex(item => item.role === 'assistant') + 1)
+  const blocks = prior.length ? [{ type: 'text', text: 'Prior conversation for context:\n' + JSON.stringify(quotedHistory(prior)) }] : []
+  for (const [index, item] of prior.entries()) {
+    const images = item.blocks?.filter(block => block.type === 'image')
+    if (images?.length) blocks.push({ type: 'text', text: `Earlier attachment(s) from message ${index + 1}:` }, ...images)
+  }
+  return [...blocks, ...history.slice(prior.length).flatMap(item => item.blocks)]
+}
+
+/** Stream only text, thinking, activity and usage; agy executes the tools itself. */
+function outputEvents(stream, model, apiKey) {
+  const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+  const message = {
+    role: 'assistant', api: model.api, model: model.id, provider: model.provider, timestamp: Date.now(),
+    content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost }, stopReason: 'stop',
+  }
+  const redact = createDeltaRedactor([apiKey])
+  let type, field, block, denied = false, ranTool = false
+  const emitDelta = delta => {
+    if (!delta) return
+    block[field] += delta
+    stream.push({ type: type + '_delta', contentIndex: message.content.length - 1, delta, partial: message })
+  }
+  const finishBlock = () => {
+    if (!block) return
+    emitDelta(redact.flush({ boundary: true }))
+    stream.push({ type: type + '_end', contentIndex: message.content.length - 1, content: block[field], partial: message })
+    block = undefined
+  }
+  const write = (kind, text) => {
+    if (typeof text !== 'string' || !text) return
+    if (!block || type !== kind) {
+      finishBlock()
+      type = kind
+      field = kind === 'text' ? 'text' : 'thinking'
+      block = { type: kind, [field]: '' }
+      message.content.push(block)
+      stream.push({ type: kind + '_start', contentIndex: message.content.length - 1, partial: message })
+    }
+    emitDelta(redact.write(text))
+  }
+  return {
+    start() { stream.push({ type: 'start', partial: message }) },
+    permissionDecision(allowed) {
+      if (allowed) ranTool = true
+      else denied = true
+    },
+    update(update) {
+      if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') write('text', update.content.text)
+      if (update?.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') write('thinking', update.content.text)
+      if (update?.sessionUpdate === 'tool_call' && update.title) write('thinking', '\nAntigravity · ' + update.title + '\n')
+    },
+    done(result) {
+      if (denied && !message.content.some(part => part.type === 'text' && part.text.trim())) {
+        write('text', 'Antigravity 的工具请求未获批准。 / The Antigravity tool request was declined.')
+      }
+      finishBlock()
+      const reason = result?.stopReason
+      if (!['end_turn', 'max_tokens', 'max_turn_requests'].includes(reason)) throw new Error('Antigravity stopped: ' + (reason ?? 'unknown reason'))
+      const u = result.usage
+      if (u) {
+        const cached = u.cachedReadTokens ?? 0
+        message.usage = { input: Math.max(0, (u.inputTokens ?? 0) - cached), output: u.outputTokens ?? 0, cacheRead: cached, cacheWrite: u.cachedWriteTokens ?? 0, totalTokens: u.totalTokens ?? 0, cost }
+      }
+      message.stopReason = reason === 'end_turn' ? 'stop' : 'length'
+      stream.push({ type: 'done', reason: message.stopReason, message })
+      stream.end(message)
+    },
+    error(error, signal) {
+      finishBlock()
+      message.stopReason = signal?.aborted ? 'aborted' : 'error'
+      // DSH retries network/quota failures. An accepted native action may have
+      // side effects, and replaying the prompt could run that action again.
+      message.errorMessage = ranTool && !signal?.aborted
+        ? 'Antigravity stopped after an approved tool action. Check the workspace before continuing.'
+        : redactSecrets(error?.message ?? 'Antigravity CLI failed.', [apiKey])
+      stream.push({ type: 'error', reason: message.stopReason, error: message })
+      stream.end(message)
+    },
+  }
+}
+
+/** A process belongs to one DSH session, model, workspace and selected key. */
+export function createAntigravityTransport({ binary = locateAntigravity, access = () => ({}), open = openAntigravitySession } = {}) {
+  const sessions = new Map()
+  const interrupted = new Map()
+  const live = new Set()
+  const dispose = entry => {
+    if (!entry) return
+    clearTimeout(entry.timer)
+    if (sessions.get(entry.id) === entry) sessions.delete(entry.id)
+    live.delete(entry)
+    entry.lifetime.abort()
+    return entry.cli?.close()
+  }
+  const run = async (model, context, options, output) => {
+    const apiKey = options?.apiKey
+    if (typeof apiKey !== 'string' || !apiKey) throw new Error('Antigravity requires a key added under Settings → PackyCode.')
+    const request = currentRequest()
+    const history = conversationInput(context, request)
+    const id = request.purpose ? undefined : request.sessionId
+    const userId = history.findLast(item => item.role === 'user')?.id
+    if (id && userId && interrupted.get(id) === userId) throw new Error('Antigravity already started an approved action for this message. Send a new message to continue.')
+    interrupted.delete(id)
+    const policy = request.purpose ? {} : access(request)
+    const toolsEnabled = typeof policy.approve === 'function' && typeof request.cwd === 'string' && isAbsolute(request.cwd)
+    const fingerprint = createHash('sha256').update(apiKey).digest('hex')
+    const limit = ANTIGRAVITY_MODELS[model.id].maxOutputTokens
+    const maxOutputTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0 ? Math.min(options.maxTokens, limit) : limit
+    let entry = id === undefined ? undefined : sessions.get(id)
+    if (entry?.busy) throw new Error('An Antigravity turn is already running in this session.')
+    if (entry && (entry.cli?.ended || entry.key !== fingerprint || entry.model !== model.id || entry.cwd !== request.cwd
+      || entry.toolsEnabled !== toolsEnabled || entry.maxOutputTokens !== maxOutputTokens || !history.some(item => item.id === entry.lastId))) {
+      dispose(entry)
+      entry = undefined
+    }
+    const blocks = promptBlocks(history, entry?.lastId, request.purpose)
+    if (!entry) {
+      if (live.size >= MAX_SESSIONS) {
+        const idle = [...live].find(candidate => !candidate.busy)
+        if (!idle) throw new Error('All Antigravity CLI sessions are busy. Wait for a turn to finish.')
+        dispose(idle)
+      }
+      entry = { id, key: fingerprint, model: model.id, cwd: request.cwd, toolsEnabled, maxOutputTokens, lifetime: new AbortController() }
+      live.add(entry)
+      if (id !== undefined) sessions.set(id, entry)
+    }
+    clearTimeout(entry.timer)
+    entry.busy = true
+    const signal = options.signal ? AbortSignal.any([options.signal, entry.lifetime.signal]) : entry.lifetime.signal
+    let approved = false
+    try {
+      entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, maxOutputTokens, cwd: request.cwd, toolsEnabled, signal })
+      signal.throwIfAborted()
+      output.start()
+      const result = await entry.cli.prompt(blocks, {
+        ...policy, signal, update: output.update,
+        permissionDecision(allowed) {
+          approved ||= allowed
+          output.permissionDecision(allowed)
+        },
+      })
+      output.done(result)
+      entry.lastId = userId
+    } catch (error) {
+      // The host's idle watchdog can retry outside this stream. Never execute an
+      // interrupted action a second time for the very same durable user input.
+      if (approved && id && userId && live.has(entry)) interrupted.set(id, userId)
+      dispose(entry)
+      throw error
+    } finally {
+      entry.busy = false
+      if (id === undefined || !entry.lastId || entry.lifetime.signal.aborted) dispose(entry)
+      else {
+        entry.timer = setTimeout(() => dispose(entry), IDLE_MS)
+        entry.timer.unref()
+      }
+    }
+  }
+  return {
+    stream(model, context, options) {
+      const stream = createAssistantMessageEventStream()
+      const output = outputEvents(stream, model, options?.apiKey)
+      void run(model, context, options ?? {}, output).catch(error => output.error(error, options?.signal))
+      return stream
+    },
+    closeSession(id) {
+      interrupted.delete(String(id))
+      return dispose(sessions.get(String(id)))
+    },
+    close() {
+      interrupted.clear()
+      return Promise.all([...live].map(dispose))
+    },
+  }
+}

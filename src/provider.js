@@ -14,7 +14,7 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { PACKYCODE_MODELS } from './catalog.js'
 import { createClaudeApi } from './claude-api.js'
 import { DEFAULT_API_HOST, DISPLAY_NAME, PROVIDER } from './constants.js'
-import { createGeminiApi } from './gemini-api.js'
+import { createAntigravityTransport } from './antigravity-transport.js'
 import { isGptResponsesModel, withGptFastModeOptions } from './gpt-fast-mode.js'
 import { HY4_MODEL_ID, withHy4Identity } from './hy4-identity.js'
 import { redactSecrets } from './secret-redactor.js'
@@ -72,7 +72,7 @@ function keyRingAuth() {
  *   a boolean or predicate returning whether a GPT Responses request should
  *   send `service_tier: "priority"`.
  */
-export function createPackyCodeProvider({ claudeCli, gptFastMode } = {}) {
+export function createPackyCodeProvider({ claudeCli, antigravity = createAntigravityTransport(), gptFastMode } = {}) {
   const provider = createProvider({
     id: PROVIDER,
     name: DISPLAY_NAME,
@@ -82,7 +82,8 @@ export function createPackyCodeProvider({ claudeCli, gptFastMode } = {}) {
     api: {
       'openai-responses': openAIResponsesApi(),
       'anthropic-messages': createClaudeApi({ cli: claudeCli }),
-      'google-generative-ai': createGeminiApi(),
+      // agy owns every Gemini request, including Carbon, titles and retries.
+      'google-generative-ai': { stream: antigravity.stream, streamSimple: antigravity.stream },
     },
   })
   // Only GPT's Responses route requires prompt_cache_key here. Sending it
