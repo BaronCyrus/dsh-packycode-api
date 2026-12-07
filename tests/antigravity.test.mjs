@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 
 import { locateAntigravity } from '../src/antigravity-acp.js'
 import { isAntigravityModel } from '../src/antigravity-models.js'
 import { createKeyChooser } from '../src/key-chooser.js'
-import { antigravityAccess, createAntigravityTransport } from '../src/antigravity-transport.js'
+import { antigravityAccess, createAntigravityTransport, revokesAntigravityAccess } from '../src/antigravity-transport.js'
 import { PackyCodeKeyRing } from '../src/key-ring.js'
 import { createRouteAdapter } from '../src/route.js'
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
 import { fakeCredentials } from './helpers.mjs'
 import { dshTitleRequest } from './fixtures/dsh-session-title.mjs'
 
+// Use the same DSH approval service the tool runtime uses. With policy never it
+// records a rejection before dispatching to any UI answerer.
+const toolsRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-tools'))
+const { ApprovalService } = await import(pathToFileURL(toolsRequire.resolve('@deepseek-ai/dsh-user-approval')))
 const binary = fileURLToPath(new URL('fixtures/fake-agy.mjs', import.meta.url))
 const model = 'gemini-4-carbon'
 const key = 'sk-fixture-agy-only'
@@ -42,7 +47,7 @@ async function route(t, { policy, locate = () => binary, groups = ['gemini'], mo
     for await (const event of call.stream({ provider: 'packycode', model: modelId, sessionId: 'dsh-fixture', messages, ...options })) builder.push(event)
     return { finish: builder.finish, usage: builder.usage, text: builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('') }
   }
-  return { adapter, image, run }
+  return { adapter, antigravity, image, run }
 }
 
 test('the CLI is discovered in the official Windows installation directory', () => {
@@ -119,10 +124,10 @@ test('an interrupted approved native action is never replayed on a retry of the 
   const { run } = await route(t, { policy: { approve: () => true } })
   const input = [user('permission-error')]
   const first = await run(input)
-  assert.match(first.finish.failure.message, /after an approved tool action/u)
+  assert.match(first.finish.failure.message, /after starting a tool action/u)
   assert.equal(first.finish.failure.code, 'PI_AI_ERROR')
   const retry = await run(input)
-  assert.match(retry.finish.failure.message, /already started an approved action/u)
+  assert.match(retry.finish.failure.message, /already have run a tool/u)
   assert.equal((await run([user('new turn')])).finish.kind, 'stop')
 })
 
@@ -148,7 +153,7 @@ test('an unavailable native binary fails closed for an ACP-only model', async t 
 })
 
 for (const modelId of ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon']) {
-  test(`${modelId} uses the selected chat model and Neon Low for new and refreshed titles`, async t => {
+  test(`${modelId} uses the selected chat model and Hydrogen Low for new and refreshed titles`, async t => {
     const { adapter, run } = await route(t, { modelId })
     const info = await adapter.resolveModel('packycode', modelId)
     const neon = modelId === 'gemini-4-neon'
@@ -163,7 +168,7 @@ for (const modelId of ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon'])
       const titled = await run(title.messages, title, call)
       assert.equal(titled.finish.kind, 'stop', titled.finish.failure?.message)
       const result = JSON.parse(titled.text)
-      assert.equal(result.model, 'gemini-4-neon')
+      assert.equal(result.model, 'gemini-4-hydrogen')
       assert.equal(result.effort, 'low')
       assert.equal(result.turns, 1, 'titles run separately from chat')
     }
@@ -196,4 +201,77 @@ test('a CLI that did not apply a requested effort cannot answer a turn at the ol
   assert.equal(rejected.finish.kind, 'error')
   assert.match(rejected.finish.failure.message, /did not apply the requested thinking level/u)
   assert.equal(rejected.text, '')
+})
+
+test('a workspace ls under the DSH full-access preset with never policy completes without an approval popup', async t => {
+  const events = [{ type: 'permission/preset', data: { preset: 'danger-full-access' } },
+    { type: 'approval/policy', data: { policy: 'never' } }, { type: 'turn/start' }]
+  const session = {
+    id: 'dsh-fixture', get seq() { return events.length },
+    eventAt: seq => events[seq], append: (type, data) => events.push({ type, data }),
+  }
+  const approval = Object.create(ApprovalService.prototype)
+  const services = {
+    approval, permissionPresets: { current: () => 'danger-full-access', resolve: () => ({ sandbox: 'danger-full-access', approval: 'never' }) },
+    sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) }, planMode: { get: () => ({ active: false }) },
+  }
+  const policy = antigravityAccess({ session }, session.id, (_agent, name) => services[name])
+  const { run } = await route(t, { policy, modelId: 'gemini-4-neon' })
+  const message = user('list fixture files')
+  const reply = await run([message])
+  assert.equal(reply.text, 'inventory.txt')
+  assert.ok(!events.some(e => e.type === 'approval/asked'))
+
+  // A genuine ACP escalation must still reach DSH and honor never's rejection.
+  const refused = await run([message, user('permission')])
+  assert.match(refused.text, /never/u)
+  assert.equal(events.find(e => e.type === 'approval/decided').data.outcome, 'rejected')
+})
+
+
+test('sandboxed local execution requires the effective full-access/never preset outside plan mode', () => {
+  const agent = { session: { id: 'same' } }
+  function policy({ name = 'danger-full-access', sandbox = 'danger-full-access', effective = sandbox,
+    approval = 'never', override = approval, plan = false, pending = false, available = true } = {}) {
+    const services = {
+      permissionPresets: available ? { current: () => name, resolve: () => ({ sandbox, approval }) } : undefined,
+      sandboxPolicy: { resolve: () => ({ mode: effective }) },
+      approval: { overrideOf: () => override, request: () => 'rejected' },
+      planMode: { get: () => ({ active: plan, pending }) },
+    }
+    return antigravityAccess(agent, 'same', (_agent, key) => services[key])
+  }
+  assert.equal(policy().sandboxedTools, true)
+  for (const opts of [{ name: 'auto' }, { name: 'custom' }, { name: 'workspace-write' },
+    { sandbox: 'read-only' }, { effective: 'workspace-write' }, { approval: 'ask' }, { override: 'ask' },
+    { plan: true }, { pending: true }, { available: false }]) assert.equal(policy(opts).sandboxedTools, false)
+})
+
+test('an interrupted sandboxed tool action without an ACP approval is not replayed', async t => {
+  const { run } = await route(t, { policy: { sandboxedTools: true, approve: () => false } })
+  const input = [user('sandboxed failure')]
+  assert.match((await run(input)).finish.failure.message, /after starting a tool action/u)
+  assert.match((await run(input)).finish.failure.message, /may already have run a tool/u)
+})
+
+test('revoking full access stops an in-flight native turn and a new turn uses strict approvals', async t => {
+  for (const [type, data, revoked] of [
+    ['permission/preset', { preset: 'auto' }, true], ['sandbox/mode', { mode: 'workspace-write' }, true],
+    ['approval/policy', { policy: 'ask' }, true], ['plan/mode', { active: true }, true],
+    ['permission/preset', { preset: 'danger-full-access' }, false], ['approval/policy', { policy: 'never' }, false],
+    ['plan/mode', { active: false }, false], ['session/title', {}, false],
+  ]) assert.equal(revokesAntigravityAccess({ type, data }), revoked)
+  const asked = Promise.withResolvers(), delayed = Promise.withResolvers()
+  const policy = { sandboxedTools: true, approve() { asked.resolve(); return delayed.promise } }
+  const { antigravity, run } = await route(t, { policy })
+  const input = [user('sandboxed wait')]
+  const pending = run(input)
+  await asked.promise
+  policy.sandboxedTools = false
+  await antigravity.permissionsChanged('dsh-fixture')
+  delayed.resolve(true)
+  assert.equal((await pending).finish.kind, 'error')
+  assert.match((await run(input)).finish.failure.message, /may already have run a tool/u)
+  policy.approve = () => false
+  assert.match((await run([user('list fixture files')])).text, /declined/u)
 })

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.3
+
+- New and refreshed Gemini session titles use the official Antigravity CLI’s Hydrogen Low preset in an isolated, tool-disabled session. Hydrogen chat continues to use Medium.
+- Honor DSH’s effective full-access preset with `never` approval for sandboxed workspace tools. This fixes ordinary commands such as `ls` being rejected before a prompt could appear. Other presets, plan mode and background tasks retain their existing permission boundaries. Actual ACP escalations still go to DSH. Permission changes terminate a previously granted native session, and interrupted tool actions are protected against replay.
+- Validation: 632 tests passed. Official agy 1.5.25 executed a sandboxed workspace listing and edit under full access, and DSH still rejected a restricted request under `never`. All three Gemini title routes sent Hydrogen `LOW` to a local test gateway and returned titles from PackyCode.
+
 ## 1.6.2
 
 - Remove the duplicate GPT Fast mode control from **Settings → PackyCode → Visible models**. The model-menu switch continues to use the saved profile preference.

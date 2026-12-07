@@ -8,7 +8,7 @@ import { createUserMessage, LlmError, QUOTA_EXCEEDED_CODE, resolveRetryPolicy } 
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 
 import { isOfficialReviewRequest } from './auto-review.js'
-import { ANTIGRAVITY_MODELS, GEMINI_NEON_ID, isAntigravityModel } from './antigravity-models.js'
+import { ANTIGRAVITY_MODELS, GEMINI_TITLE, isAntigravityModel } from './antigravity-models.js'
 import { isClaudeModel } from './claude-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
 import { DEFAULT_REASONING_LEVEL, DISPLAY_NAME, PLUGIN_ID, PROVIDER } from './constants.js'
@@ -43,7 +43,7 @@ const TITLE_MODELS = Object.freeze({
 function titleRequest(options) {
   if (options.purpose !== 'session-title') return options
   if (isAntigravityModel(options.model)) return {
-    ...options, model: GEMINI_NEON_ID, reasoningEffort: ANTIGRAVITY_MODELS[GEMINI_NEON_ID].efforts[0],
+    ...options, model: GEMINI_TITLE.model, reasoningEffort: GEMINI_TITLE.effort,
   }
   const model = TITLE_MODELS[options.model] ?? options.model
   if (!model.startsWith('claude-')) return model === options.model ? options : { ...options, model }
@@ -252,14 +252,17 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     }
     // Fixed-preset models can have an old effort saved in a session. Neon takes
     // its requested effort through the adapter, which validates it against the catalog.
-    const routed = gemini && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
+    const routed = gemini && options.purpose !== 'session-title' && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
       ? { ...clarified, reasoningEffort: gemini.defaultEffort } : clarified
     return classifyRouteFailures(withRequestContext(context, send(routed)))
   }
 
   function geminiModelInfo(info) {
     if (!isAntigravityModel(info.id)) return info
-    return { ...info, reasoning: { ...info.reasoning, defaultEffort: ANTIGRAVITY_MODELS[info.id].defaultEffort } }
+    const spec = ANTIGRAVITY_MODELS[info.id]
+    return { ...info, reasoning: {
+      ...info.reasoning, efforts: info.reasoning.efforts.filter(level => spec.efforts.includes(level.id)), defaultEffort: spec.defaultEffort,
+    } }
   }
 
   // Visibility affects discovery only. Resolution and prepared/in-flight

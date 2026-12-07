@@ -17,16 +17,25 @@ assert.equal(config.gateway.wireProtocol, 'genai')
 assert.equal(config.gateway.enabled, true)
 assert.equal(process.env.GEMINI_API_KEY, undefined)
 assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS, undefined)
-assert.equal(settings.toolPermission, 'strict')
+assert.ok(['strict', 'proceed-in-sandbox'].includes(settings.toolPermission))
+assert.equal(settings.allowNonWorkspaceAccess, false)
 assert.ok(process.argv.includes('--sandbox') && process.argv.includes('--include-default-customizations=false'))
 assert.ok(!process.argv.includes('--dangerously-skip-permissions'))
 if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
 const selected = config.models.defaultModelId
 const neon = /^gemini-4-neon-(low|medium|high|xhigh)$/u.exec(selected)
-const model = neon ? 'gemini-4-neon' : selected
-let effort = neon?.[1] ?? 'medium'
+const title = selected === 'gemini-4-hydrogen-low'
+if (title) {
+  assert.equal(settings.toolPermission, 'strict')
+  assert.ok(settings.permissions.deny.includes('command(*)'))
+}
+if (settings.toolPermission === 'proceed-in-sandbox') {
+  for (const rule of ['read_url(*)', 'execute_url(*)', 'mcp(*)', 'unsandboxed(*)']) assert.ok(settings.permissions.ask.includes(rule))
+}
+const model = title ? 'gemini-4-hydrogen' : neon ? 'gemini-4-neon' : selected
+let effort = title ? 'low' : neon?.[1] ?? 'medium'
 const levels = ['low', 'medium', 'high', 'xhigh']
-const ids = neon ? levels.map(level => model + '-' + level) : [model]
+const ids = neon ? levels.map(level => model + '-' + level) : [selected]
 assert.deepEqual(config.models.list.map(entry => entry.modelId), ids)
 const configOptions = () => neon ? [{ id: 'thought_level', currentValue: effort, options: levels.map(value => ({ value })) }] : []
 const sessionId = 'fixture-session'
@@ -55,13 +64,30 @@ for await (const line of createInterface({ input: process.stdin })) {
     turns++
     const text = params.prompt.filter(block => block.type === 'text').map(b => b.text).join('\n')
     holdEffort = text === 'hold current fixture effort'
-    if (['permission', 'permission-error', 'cross-session'].includes(text)) {
+    if (['list fixture files', 'sandboxed failure', 'sandboxed wait'].includes(text) && settings.toolPermission === 'proceed-in-sandbox' && !settings.permissions.ask.includes('command(*)')) {
+      assert.equal(mode, 'accept-edits')
+      send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'ls', kind: 'execute', title: 'ls', status: 'in_progress' } } })
+      if (text === 'sandboxed failure') {
+        send({ id, error: { code: -32603, message: '503 fixture interruption' } })
+      } else if (text === 'sandboxed wait') {
+        waiting = id
+        send({ id: 'ask', method: 'session/request_permission', params: {
+          sessionId, toolCall: { toolCallId: 'url', kind: 'fetch', title: 'External resource' },
+          options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }],
+        } })
+      } else {
+        update('agent_message_chunk', 'inventory.txt')
+        done(id)
+      }
+    } else if (['permission', 'permission-error', 'cross-session', 'list fixture files'].includes(text)) {
       waiting = id
       failAfterApproval = text === 'permission-error'
       send({ id: 'ask', method: 'session/request_permission', params: {
         sessionId: text === 'cross-session' ? 'foreign' : sessionId,
         options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }],
-        toolCall: { toolCallId: 'read', kind: 'read', title: 'Read inventory.txt', rawInput: { path: 'inventory.txt' } },
+        toolCall: text === 'list fixture files'
+          ? { toolCallId: 'ls', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls -la' } }
+          : { toolCallId: 'read', kind: 'read', title: 'Read inventory.txt', rawInput: { path: 'inventory.txt' } },
       } })
     } else if (text === 'fixture error') {
       send({ id, error: { code: -32603, message: 'fixture error with ' + fixtureKey } })

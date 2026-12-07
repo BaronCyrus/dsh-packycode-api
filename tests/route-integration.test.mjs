@@ -146,7 +146,7 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
     assert.equal(gemini.name, name)
     assert.equal(gemini.context.contextWindow, 1_048_576)
     assert.deepEqual([...gemini.inputModalities], ['text', 'image'])
-    assert.deepEqual(gemini.reasoning.efforts.map(level => level.id), id === 'gemini-4-neon' ? ['low', 'medium', 'high', 'xhigh'] : [effort])
+    assert.deepEqual(gemini.reasoning.efforts.map(level => level.id), id === 'gemini-4-neon' ? ['low', 'medium', 'high', 'xhigh'] : id === 'gemini-4-hydrogen' ? ['low', 'medium'] : [effort])
   }
 })
 

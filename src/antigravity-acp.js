@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import manifest from '../package.json' with { type: 'json' }
 
-import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
+import { ANTIGRAVITY_MODELS, GEMINI_TITLE } from './antigravity-models.js'
 import { DEFAULT_API_HOST } from './constants.js'
 import { pathFor, searchPath } from './locate.js'
 import { redactSecrets } from './secret-redactor.js'
@@ -44,6 +44,7 @@ export function isolatedAntigravityEnvironment(directory) {
 }
 
 const allActions = ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']
+const externalActions = ['read_url(*)', 'execute_url(*)', 'mcp(*)', 'unsandboxed(*)']
 const cancelled = () => ({ outcome: { outcome: 'cancelled' } })
 
 /** Only a DSH decision on this request can select a single-use permission. */
@@ -60,19 +61,22 @@ async function permission(params, turn) {
 }
 
 /** Starts in a private home. The gateway file is removed before the first prompt. */
-export async function openAntigravitySession({ binary, apiKey, model, effort, maxOutputTokens, cwd, toolsEnabled, signal }) {
+export async function openAntigravitySession({ binary, apiKey, model, effort, purpose, maxOutputTokens, cwd, toolsEnabled, sandboxedTools, signal }) {
   if (!binary) throw new Error('未找到 Antigravity CLI。请在设置 → PackyCode → Antigravity CLI 安装后重试。 / Install Antigravity CLI under Settings → PackyCode.')
   if (!apiKey || !Object.hasOwn(ANTIGRAVITY_MODELS, model)) throw new Error('Antigravity requires a stored PackyCode key and a supported Gemini model.')
-  const spec = ANTIGRAVITY_MODELS[model]
-  if (!spec.efforts.includes(effort)) throw new Error('Unsupported Antigravity thinking level.')
-  // agy translates its Neon variant IDs to the same upstream model and the
-  // corresponding generationConfig.thinkingConfig.thinkingLevel.
-  const variants = spec.efforts.length > 1
-  const modelIds = variants ? spec.efforts.map(level => `${model}-${level}`) : [model]
+  const title = purpose === 'session-title'
+  if (title && model !== GEMINI_TITLE.model) throw new Error('Unexpected Antigravity title model.')
+  const efforts = title ? [GEMINI_TITLE.effort] : ANTIGRAVITY_MODELS[model].efforts
+  if (!efforts.includes(effort)) throw new Error('Unsupported Antigravity thinking level.')
+  // A title session offers only Hydrogen Low. agy translates the variant ID
+  // to the base gateway model and its generationConfig.thinkingConfig.thinkingLevel.
+  const variants = title || efforts.length > 1
+  const modelIds = variants ? efforts.map(level => `${model}-${level}`) : [model]
   const selected = variants ? `${model}-${effort}` : model
   signal.throwIfAborted()
   const home = await mkdtemp(join(tmpdir(), 'dsh-packy-agy-'))
   const workspace = cwd && isAbsolute(cwd) && toolsEnabled ? cwd : join(home, 'workspace')
+  const proceedInSandbox = sandboxedTools === true && toolsEnabled && !purpose && workspace === cwd
   const config = join(home, '.gemini', 'config')
   const cli = join(home, '.gemini', 'antigravity-cli')
   const gatewayFile = join(config, 'config.json')
@@ -109,8 +113,9 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, ma
     await mkdir(cli, { recursive: true, mode: 0o700 })
     if (workspace === join(home, 'workspace')) await mkdir(workspace, { mode: 0o700 })
     await writeFile(join(cli, 'settings.json'), JSON.stringify({
-      toolPermission: 'strict', artifactReviewPolicy: 'asks-for-review', allowNonWorkspaceAccess: false,
-      permissions: toolsEnabled ? { ask: allActions } : { deny: allActions },
+      toolPermission: proceedInSandbox ? 'proceed-in-sandbox' : 'strict',
+      artifactReviewPolicy: 'asks-for-review', allowNonWorkspaceAccess: false,
+      permissions: toolsEnabled ? { ask: proceedInSandbox ? externalActions : allActions } : { deny: allActions },
     }), { mode: 0o600 })
     await writeFile(gatewayFile, JSON.stringify({
       gateway: { enabled: true, url: DEFAULT_API_HOST, wireProtocol: 'genai', apiKey, customHeaders: { 'x-goog-api-key': apiKey } },
@@ -178,7 +183,7 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, ma
         }
         turn.signal.addEventListener('abort', cancel, { once: true })
         try {
-          const nextMode = turn.plan ? 'plan' : 'default'
+          const nextMode = turn.plan ? 'plan' : proceedInSandbox ? 'accept-edits' : 'default'
           if (nextMode !== mode) {
             await call('session/set_mode', { sessionId, modeId: nextMode })
             mode = nextMode

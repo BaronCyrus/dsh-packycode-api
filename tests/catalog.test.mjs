@@ -100,7 +100,7 @@ test("offers each vendor's documented effort levels", () => {
   // TokenHub's deep-thinking page: Hy4 takes `reasoning_effort` high or no_think, nothing else.
   assert.deepEqual(getSupportedThinkingLevels(byId('hy4')), ['off', 'high'])
   assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-carbon')), ['medium'])
-  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-hydrogen')), ['medium'])
+  assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-hydrogen')), ['low', 'medium'])
   assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-neon')), ['low', 'medium', 'high', 'xhigh'])
   for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
     assert.deepEqual(getSupportedThinkingLevels(byId(id)), ['low', 'medium', 'high', 'xhigh', 'max'])

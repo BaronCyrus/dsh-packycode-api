@@ -13,14 +13,48 @@ const IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 8
 const textOf = blocks => blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
 
+/** Only the effective, named full-access preset can run ordinary workspace tools without asking. */
+function sessionToolPolicy(agent, approval, serviceFor) {
+  const { session } = agent
+  let plan = false, approvalPolicy
+  try {
+    const planMode = serviceFor(agent, 'planMode')
+    const planning = planMode?.get?.(agent)
+    plan = planning?.active === true
+    approvalPolicy = approval.overrideOf?.(session) ?? approval.config?.policy
+    const presets = serviceFor(agent, 'permissionPresets')
+    const preset = presets?.current?.(session)
+    if ((!planMode || planning?.active === false) && planning?.pending !== true && preset === 'danger-full-access') {
+      const spec = presets.resolve?.(preset) ?? presets.presets?.[preset]
+      const sandboxPolicy = serviceFor(agent, 'sandboxPolicy')
+      const sandbox = sandboxPolicy ? sandboxPolicy.resolve?.({ session })?.mode : spec?.sandbox
+      approvalPolicy ??= spec?.approval
+      if (spec?.sandbox === 'danger-full-access' && spec.approval === 'never' && sandbox === spec.sandbox && approvalPolicy === 'never') {
+        return { plan, approvalPolicy, sandboxedTools: true }
+      }
+    }
+  } catch { /* An unknown policy keeps the strict ACP approval path. */ }
+  return { plan, approvalPolicy, sandboxedTools: false }
+}
+
+/** These committed DSH events revoke an already running workspace grant. */
+export function revokesAntigravityAccess(event) {
+  switch (event?.type) {
+    case 'permission/preset': return event.data?.preset !== 'danger-full-access'
+    case 'sandbox/mode': return event.data?.mode !== 'danger-full-access'
+    case 'approval/policy': return event.data?.policy !== 'never'
+    case 'plan/mode': return event.data?.active !== false
+    default: return false
+  }
+}
+
 /** Resolve plan mode and one-time approvals in the initiating agent's DSH preset. */
 export function antigravityAccess(agent, sessionId, serviceFor) {
   if (!agent?.session || String(agent.session.id) !== sessionId) return {}
   const approval = serviceFor(agent, 'approval')
   if (typeof approval?.request !== 'function') return {}
-  const plan = serviceFor(agent, 'planMode')?.get?.(agent)?.active === true
   return {
-    plan,
+    ...sessionToolPolicy(agent, approval, serviceFor),
     async approve(call, signal) {
       if (signal.aborted) return false
       const description = [call.title, JSON.stringify(call.rawInput ?? call.content ?? call.locations ?? {})].filter(Boolean).join('\n')
@@ -103,7 +137,7 @@ function outputEvents(stream, model, apiKey) {
     content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost }, stopReason: 'stop',
   }
   const redact = createDeltaRedactor([apiKey])
-  let type, field, block, denied = false, ranTool = false
+  let type, field, block, denialMessage, ranTool = false
   const emitDelta = delta => {
     if (!delta) return
     block[field] += delta
@@ -129,9 +163,11 @@ function outputEvents(stream, model, apiKey) {
   }
   return {
     start() { stream.push({ type: 'start', partial: message }) },
-    permissionDecision(allowed) {
-      if (allowed) ranTool = true
-      else denied = true
+    toolStarted() { ranTool = true },
+    denied(approvalPolicy) {
+      denialMessage = approvalPolicy === 'never'
+        ? '此操作需要额外审批，当前会话的审批策略为 never。可切换到允许询问的权限预设后重试。 / The session’s never policy rejected a required approval.'
+        : 'Antigravity 的工具请求未获批准。 / The Antigravity tool request was declined.'
     },
     update(update) {
       if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') write('text', update.content.text)
@@ -139,8 +175,8 @@ function outputEvents(stream, model, apiKey) {
       if (update?.sessionUpdate === 'tool_call' && update.title) write('thinking', '\nAntigravity · ' + update.title + '\n')
     },
     done(result) {
-      if (denied && !message.content.some(part => part.type === 'text' && part.text.trim())) {
-        write('text', 'Antigravity 的工具请求未获批准。 / The Antigravity tool request was declined.')
+      if (denialMessage && !message.content.some(part => part.type === 'text' && part.text.trim())) {
+        write('text', denialMessage)
       }
       finishBlock()
       const reason = result?.stopReason
@@ -160,7 +196,7 @@ function outputEvents(stream, model, apiKey) {
       // DSH retries network/quota failures. An accepted native action may have
       // side effects, and replaying the prompt could run that action again.
       message.errorMessage = ranTool && !signal?.aborted
-        ? 'Antigravity stopped after an approved tool action. Check the workspace before continuing.'
+        ? 'Antigravity stopped after starting a tool action. Check the workspace before continuing.'
         : redactSecrets(error?.message ?? 'Antigravity CLI failed.', [apiKey])
       stream.push({ type: 'error', reason: message.stopReason, error: message })
       stream.end(message)
@@ -188,20 +224,21 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const history = conversationInput(context, request)
     const id = request.purpose ? undefined : request.sessionId
     const userId = history.findLast(item => item.role === 'user')?.id
-    if (id && userId && interrupted.get(id) === userId) throw new Error('Antigravity already started an approved action for this message. Send a new message to continue.')
+    if (id && userId && interrupted.get(id) === userId) throw new Error('Antigravity may already have run a tool for this message. Send a new message to continue.')
     interrupted.delete(id)
     const policy = request.purpose ? {} : access(request)
     const toolsEnabled = typeof policy.approve === 'function' && typeof request.cwd === 'string' && isAbsolute(request.cwd)
+    const sandboxedTools = toolsEnabled && policy.sandboxedTools === true && !policy.plan
     const fingerprint = createHash('sha256').update(apiKey).digest('hex')
     const spec = ANTIGRAVITY_MODELS[model.id]
     const effort = options.reasoning ?? spec.defaultEffort
-    if (!spec.efforts.includes(effort)) throw new Error('Unsupported Antigravity thinking level.')
     const limit = spec.maxOutputTokens
     const maxOutputTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0 ? Math.min(options.maxTokens, limit) : limit
     let entry = id === undefined ? undefined : sessions.get(id)
     if (entry?.busy) throw new Error('An Antigravity turn is already running in this session.')
     if (entry && (entry.cli?.ended || entry.key !== fingerprint || entry.model !== model.id || entry.cwd !== request.cwd
-      || entry.toolsEnabled !== toolsEnabled || entry.maxOutputTokens !== maxOutputTokens || !history.some(item => item.id === entry.lastId))) {
+      || entry.toolsEnabled !== toolsEnabled || entry.sandboxedTools !== sandboxedTools || entry.maxOutputTokens !== maxOutputTokens
+      || !history.some(item => item.id === entry.lastId))) {
       dispose(entry)
       entry = undefined
     }
@@ -212,23 +249,29 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
         if (!idle) throw new Error('All Antigravity CLI sessions are busy. Wait for a turn to finish.')
         dispose(idle)
       }
-      entry = { id, key: fingerprint, model: model.id, cwd: request.cwd, toolsEnabled, maxOutputTokens, lifetime: new AbortController() }
+      entry = { id, key: fingerprint, model: model.id, cwd: request.cwd, toolsEnabled, sandboxedTools, maxOutputTokens, lifetime: new AbortController() }
       live.add(entry)
       if (id !== undefined) sessions.set(id, entry)
     }
     clearTimeout(entry.timer)
     entry.busy = true
     const signal = options.signal ? AbortSignal.any([options.signal, entry.lifetime.signal]) : entry.lifetime.signal
-    let approved = false
+    let toolStarted = false
+    const markTool = () => { toolStarted = true; output.toolStarted() }
     try {
-      entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, effort, maxOutputTokens, cwd: request.cwd, toolsEnabled, signal })
+      entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, effort, purpose: request.purpose, maxOutputTokens, cwd: request.cwd, toolsEnabled, sandboxedTools, signal })
       signal.throwIfAborted()
       output.start()
+      entry.pendingUserId = userId
       const result = await entry.cli.prompt(blocks, {
-        ...policy, effort, signal, update: output.update,
+        ...policy, effort, signal,
+        update(event) {
+          if (sandboxedTools && (event?.sessionUpdate === 'tool_call' || event?.sessionUpdate === 'tool_call_update')) markTool()
+          output.update(event)
+        },
         permissionDecision(allowed) {
-          approved ||= allowed
-          output.permissionDecision(allowed)
+          if (allowed) markTool()
+          else output.denied(policy.approvalPolicy)
         },
       })
       output.done(result)
@@ -236,11 +279,12 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     } catch (error) {
       // The host's idle watchdog can retry outside this stream. Never execute an
       // interrupted action a second time for the very same durable user input.
-      if (approved && id && userId && live.has(entry)) interrupted.set(id, userId)
+      if (toolStarted && id && userId && live.has(entry)) interrupted.set(id, userId)
       dispose(entry)
       throw error
     } finally {
       entry.busy = false
+      entry.pendingUserId = undefined
       if (id === undefined || !entry.lastId || entry.lifetime.signal.aborted) dispose(entry)
       else {
         entry.timer = setTimeout(() => dispose(entry), IDLE_MS)
@@ -258,6 +302,14 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     closeSession(id) {
       interrupted.delete(String(id))
       return dispose(sessions.get(String(id)))
+    },
+    permissionsChanged(id) {
+      const key = String(id)
+      const entry = sessions.get(key)
+      if (!entry?.sandboxedTools) return
+      // A submitted sandboxed command may already have run when permission is revoked.
+      if (entry.pendingUserId) interrupted.set(key, entry.pendingUserId)
+      return dispose(entry)
     },
     close() {
       interrupted.clear()

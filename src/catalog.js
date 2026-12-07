@@ -24,7 +24,7 @@
  */
 
 import { DEFAULT_API_HOST, PROVIDER } from './constants.js'
-import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
+import { ANTIGRAVITY_MODELS, GEMINI_TITLE } from './antigravity-models.js'
 
 /** pi-ai never reads this gateway's pricing; the harness zeroes cost anyway. */
 const NO_COST = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
@@ -238,6 +238,8 @@ export const PACKYCODE_MODELS = Object.freeze([
     thinkingLevelMap: Object.freeze({
       off: null, minimal: null, low: null, medium: null, high: null, xhigh: null, max: null,
       ...Object.fromEntries(efforts.map(level => [level, level])),
+      // pi-ai validates background requests against the same model descriptor as chat.
+      ...(id === GEMINI_TITLE.model ? { [GEMINI_TITLE.effort]: GEMINI_TITLE.effort } : {}),
     }),
   })),
   Object.freeze({

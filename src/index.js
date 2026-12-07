@@ -22,7 +22,7 @@ import { AUTO_REVIEW_MODELS, createJevReviewer, DEFAULT_AUTO_REVIEW_MODEL, RETIR
 import { createAutoReviewController } from './auto-review-controller.js'
 import { createBalanceReader } from './balance.js'
 import { createClaudeAgentBridge } from './claude-agent-tools.js'
-import { antigravityAccess, createAntigravityTransport } from './antigravity-transport.js'
+import { antigravityAccess, createAntigravityTransport, revokesAntigravityAccess } from './antigravity-transport.js'
 import { createAntigravityCliManager } from './antigravity-install.js'
 import { isAntigravityModel } from './antigravity-models.js'
 import { sessionUuid } from './claude-api.js'
@@ -339,6 +339,10 @@ export function apply(ctx, config) {
    * stays there to its end, even if a group reading arrives during it.
    */
   ctx.on?.('session/event', (session, event) => {
+    if (revokesAntigravityAccess(event)) {
+      void antigravity.permissionsChanged(session.id)
+      return
+    }
     if (event?.type === 'turn/end') { cliTurns.delete(session); runningTurns.delete(session.id); return }
     if (event?.type !== 'turn/start') return
     let agent
