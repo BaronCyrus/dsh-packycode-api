@@ -394,9 +394,11 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       void run(model, context, options ?? {}, output).catch(error => output.error(error, options?.signal))
       return stream
     },
-    closeSession(id) {
-      interrupted.delete(String(id))
-      return dispose(sessions.get(String(id)))
+    closeSession(id, { keepInterrupted = false } = {}) {
+      const key = String(id)
+      const closed = dispose(sessions.get(key))
+      if (!keepInterrupted) interrupted.delete(key)
+      return closed
     },
     endReviewTurn(id) {
       const entry = sessions.get(String(id))
@@ -412,8 +414,9 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       return dispose(entry)
     },
     close() {
+      const closing = Promise.all([...live].map(dispose))
       interrupted.clear()
-      return Promise.all([...live].map(dispose))
+      return closing
     },
   }
 }

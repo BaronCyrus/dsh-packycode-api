@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { reviewFixture } from './fixtures/gemini-auto-review.mjs'
 import { GEMINI_REVIEW_TOOL } from '../src/antigravity-review.js'
 import { answerChunks } from '../src/auto-review.js'
@@ -166,4 +167,32 @@ test('a separate DSH tool guard still wins after an allowing review', async t =>
   assert.equal((await fx.runTool(call)).isError, true)
   assert.match(text(await fx.modelStep()), /declined/)
   assert.equal(fx.seen.reviews.length, 1)
+})
+
+
+test('overlapping native prompts are reviewed individually and a stale step cannot cancel the other pending review', async t => {
+  const open = async () => ({
+    ended: false, close() {},
+    async prompt(_blocks, turn) {
+      const command = id => ({ toolCallId: id, kind: 'execute', title: id, rawInput: { CommandLine: 'list ' + id } })
+      const results = await Promise.all(['first', 'second'].map(id => turn.approve(command(id), turn.signal)))
+      turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(results) } })
+      return { stopReason: 'end_turn' }
+    },
+  })
+  const fx = await reviewFixture({ cwd: process.cwd(), binary, open,
+    decide: action => action.arguments.nativeCall.toolCallId === 'first' ? allow : deny })
+  t.after(() => fx.close())
+  fx.start('inspect two fixtures')
+  const first = (await fx.modelStep()).call
+  assert.equal((await fx.runTool(first)).isError, false)
+  const oldMessages = structuredClone(fx.messages)
+  const second = (await fx.modelStep()).call
+  const obsolete = new BlockAssembler()
+  for await (const chunk of fx.prepared.stream({ provider: 'packycode', model: 'gemini-4-neon',
+    sessionId: fx.session.id, messages: oldMessages, tools: fx.schema(), maxTokens: 2048 })) obsolete.push(chunk)
+  assert.equal(obsolete.finish.kind, 'error')
+  assert.equal((await fx.runTool(second)).isError, true)
+  assert.equal(text(await fx.modelStep()), '[true,false]')
+  assert.equal(fx.seen.manual, 1)
 })

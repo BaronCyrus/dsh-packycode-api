@@ -8,11 +8,14 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
   const events = []
   let wake, pending, closed = false, finished = false, ranTool = false
   let serial = Promise.resolve()
+  let queuedChars = 0
+  const characters = event => event.update?.content?.text?.length ?? event.update?.title?.length ?? 0
   const notify = () => { wake?.(); wake = undefined }
   const emit = event => {
     if (closed) return
     // A native peer waiting for its next DSH step must not grow an unbounded buffer.
-    if (events.length >= 512) { lifetime.abort(); return }
+    queuedChars += characters(event)
+    if (events.length >= 512 || queuedChars > 1_048_576) { lifetime.abort(); return }
     events.push(event)
     notify()
   }
@@ -29,6 +32,7 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
     closed = true
     settle(false)
     events.length = 0
+    queuedChars = 0
     notify()
     signal.removeEventListener('abort', close)
   }
@@ -48,7 +52,7 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
     update(update) {
       const { sessionUpdate, content, title } = update ?? {}
       if (sessionUpdate === 'tool_call' && typeof title === 'string') emit({ kind: 'update', update: { sessionUpdate, title } })
-      if ((sessionUpdate === 'agent_message_chunk' || sessionUpdate === 'agent_thought_chunk') && content?.type === 'text') {
+      if ((sessionUpdate === 'agent_message_chunk' || sessionUpdate === 'agent_thought_chunk') && content?.type === 'text' && typeof content.text === 'string') {
         emit({ kind: 'update', update: { sessionUpdate, content: { type: 'text', text: content.text } } })
       }
     },
@@ -80,6 +84,7 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
         while (!closed) {
           const event = events.shift()
           if (!event) { await new Promise(resolve => { wake = resolve }); continue }
+          queuedChars -= characters(event)
           switch (event.kind) {
             case 'update': output.update(event.update); break
             case 'denied': output.denied(policy.approvalPolicy); break

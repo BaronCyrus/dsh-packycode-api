@@ -123,6 +123,8 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
           void Promise.resolve().then(() => {
             const serialized = JSON.stringify(params)
             const safe = redactSecrets(serialized, [apiKey])
+              .replace(/\bsk-[a-z0-9_-]{8,}/giu, '[redacted]')
+              .replace(/\bBearer\s+[a-z0-9._~+/=-]{8,}/giu, 'Bearer [redacted]')
             return permission(JSON.parse(safe), turn, safe !== serialized)
           })
             .catch(cancelled).then(result => send({ id: message.id, result: turn === active ? result : cancelled() }))

@@ -321,6 +321,7 @@ test('the initiating Gemini agent offers its review tool only for its own sessio
   assert.equal(fx.tools.has('antigravity_action'), true)
   assert.equal(fx.tools.has('claude_code'), false)
   fx.turnEnd()
+  assert.equal(fx.tools.has('antigravity_action'), false)
   fx.state.planActive = true
   fx.turnStart()
   assert.equal(fx.tools.has('antigravity_action'), false)

@@ -370,7 +370,12 @@ function mountPackyCode(ctx, config, profileFiber) {
       void antigravity.permissionsChanged(session.id)
       return
     }
-    if (event?.type === 'turn/end') { cliTurns.delete(session); runningTurns.delete(session.id); return }
+    if (event?.type === 'turn/end') {
+      geminiReview.detach(session.id)
+      cliTurns.delete(session)
+      runningTurns.delete(session.id)
+      return
+    }
     if (event?.type !== 'turn/start') return
     let agent
     try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return }
@@ -379,7 +384,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     if (next.provider === PROVIDER && isAntigravityModel(next.model)) geminiReview.attach(agent)
     else {
       geminiReview.detach(session.id)
-      void antigravity.closeSession(session.id)
+      void antigravity.closeSession(session.id, { keepInterrupted: true })
     }
     if (next.provider === PROVIDER) runningTurns.set(session.id, { model: next.model })
     else runningTurns.delete(session.id)

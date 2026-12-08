@@ -1,7 +1,7 @@
 /** A real DSH file-free session reference. The source and data envelope come from the shipped resolver. */
 import { SessionReferenceResolver, formatSessionReferenceMention, parseSessionReferenceText } from '@deepseek-ai/dsh-session-reference'
 
-export async function continuedWorkspaceRequest(cwd, targetId, question = 'Inspect the output files in this project.', progress = 'The output directory is ready to inspect.') {
+export async function continuedWorkspaceRequest(cwd, targetId, question = 'Inspect the output files in this project.', progress = 'The earlier session’s never policy declined its terminal request. The project output directory is still waiting to be inspected.') {
   const sessionId = 'earlier-output-fixture'
   const label = 'Earlier output review'
   const snapshot = {
