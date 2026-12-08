@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.4
+
+- Antigravity CLI management now uses the dedicated authenticated DSH channel `/antigravity-cli` for local detection, official release lookup and installation. The settings card works independently of the PackyCode account and model channel.
+- Model and credential services can load or unload independently of CLI management. The settings page reports when its DSH host cannot serve the management channel and retains the official installation guide.
+- Verified installation of official agy 1.5.26 through the built settings card and authenticated DSH Connection on macOS with the PackyCode channel absent and zero PackyCode credential reads.
+
 ## 1.6.3
 
 - New and refreshed Gemini session titles use the official Antigravity CLI’s Hydrogen Low preset in an isolated, tool-disabled session. Hydrogen chat continues to use Medium.

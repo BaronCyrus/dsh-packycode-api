@@ -59,7 +59,7 @@ export function unwritable(message) {
  *   current source and how to replace it, what to do when the section changes,
  *   and the preference targets this fills in (host overrides, search, models).
  */
-export function connectSettings(settingsCtx, { ctx, Config, namespace, source, setSource, onChange, hostPreference, searchPreference, modelPreference, imagePreference, autoReviewPreference, routePreference, composerPreference, gptPreference }) {
+export function connectSettings(settingsCtx, { ctx, profileFiber = ctx.fiber, Config, namespace, source, setSource, onChange, hostPreference, searchPreference, modelPreference, imagePreference, autoReviewPreference, routePreference, composerPreference, gptPreference }) {
   const settings = settingsCtx.settings
   if (typeof settings?.installSection === 'function') {
     try {
@@ -87,7 +87,7 @@ export function connectSettings(settingsCtx, { ctx, Config, namespace, source, s
     return
   }
   if (typeof settings?.update !== 'function') return
-  const rowId = ctx.fiber?.entry?.options?.id ?? namespace
+  const rowId = profileFiber?.entry?.options?.id ?? namespace
   const target = { writable: settings.writable !== false, set: patch => settings.update(rowId, patch) }
   Object.assign(searchPreference, target)
   Object.assign(modelPreference, target)
@@ -100,7 +100,7 @@ export function connectSettings(settingsCtx, { ctx, Config, namespace, source, s
     // The PackyCode panel is the editor; no generated duplicate page.
     const scope = typeof settingsCtx.effect === 'function' ? settingsCtx : ctx
     try {
-      scope.effect(() => settings.configure({ auto: false }, ctx.fiber), 'packycode-api: settings page policy')
+      scope.effect(() => settings.configure({ auto: false }, profileFiber), 'packycode-api: settings page policy')
     } catch (error) {
       ctx.logger?.warn?.('packycode-api: could not hide the generated settings page: %s', error.message)
     }

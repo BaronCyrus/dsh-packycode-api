@@ -57,8 +57,9 @@ function host({ generation = '0.2', writable = true, failWrite = false, initial 
     get: () => undefined,
     on(event, callback) { seen.listeners.set(event, callback) },
     inject(names, callback) {
+      if (names.includes('llm')) return callback(ctx)
       if (names.includes('settings')) return callback({ settings, effect: ctx.effect })
-      if (names.includes('connection')) return callback({ effect: ctx.effect, connection: { rpc: { handle(_channel, handler) { seen.handler = handler; return () => {} } } } })
+      if (names.includes('connection')) return callback({ effect: ctx.effect, connection: { rpc: { handle(channel, handler) { if (channel === '/packycode-api') seen.handler = handler; return () => {} } } } })
       // These fixtures intentionally mount no search or image tool service.
     },
     effect(callback) { return callback() },

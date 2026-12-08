@@ -1,47 +1,15 @@
 /** One isolated instance of Google's official ACP v1 stdio server. */
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
-import { devNull, homedir, tmpdir } from 'node:os'
+import { devNull, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import manifest from '../package.json' with { type: 'json' }
 
 import { ANTIGRAVITY_MODELS, GEMINI_TITLE } from './antigravity-models.js'
 import { DEFAULT_API_HOST } from './constants.js'
-import { pathFor, searchPath } from './locate.js'
+import { isolatedAntigravityEnvironment } from './antigravity-binary.js'
 import { redactSecrets } from './secret-redactor.js'
-
-/** Google's default per-user binary location, also used by the settings installer. */
-export function antigravityInstallPath({ platform = process.platform, home = homedir(), env = process.env } = {}) {
-  const path = pathFor(platform)
-  return platform === 'win32'
-    ? path.join(env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')
-    : path.join(home, '.local', 'bin', 'agy')
-}
-
-/** The native install locations also work when DSH starts outside a login shell. */
-export function locateAntigravity({ platform = process.platform, home = homedir(), env = process.env, exists = existsSync } = {}) {
-  const path = pathFor(platform)
-  const name = platform === 'win32' ? 'agy.exe' : 'agy'
-  const installed = antigravityInstallPath({ platform, home, env })
-  if (exists(installed)) return installed
-  const found = searchPath([name], { platform, env, exists })
-  return found && path.isAbsolute(found) ? found : undefined
-}
-
-export function isolatedAntigravityEnvironment(directory) {
-  const env = {}
-  for (const [name, value] of Object.entries(process.env)) {
-    if (/^(path|systemroot|windir|comspec|pathext|lang|lc_all|https?_proxy|all_proxy|no_proxy)$/iu.test(name)) env[name] = value
-  }
-  return {
-    ...env, HOME: directory, USERPROFILE: directory, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', APPDATA: join(directory, 'AppData', 'Roaming'),
-    LOCALAPPDATA: join(directory, 'AppData', 'Local'), XDG_CONFIG_HOME: join(directory, '.config'),
-    XDG_DATA_HOME: join(directory, '.local', 'share'), XDG_CACHE_HOME: join(directory, '.cache'),
-    ...(process.platform === 'win32' ? {} : { SHELL: '/bin/sh' }),
-  }
-}
 
 const allActions = ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']
 const externalActions = ['read_url(*)', 'execute_url(*)', 'mcp(*)', 'unsandboxed(*)']

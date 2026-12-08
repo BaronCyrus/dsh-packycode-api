@@ -109,7 +109,7 @@ async function gptFastFixture(t, {
     effect: fn => fn(),
     get: name => (name === 'connection' ? { rpc } : undefined),
     modelDirectories: { directoryFor: () => ({ store: directory }) },
-    inject() {},
+    inject(names, mount) { if (names.includes('modelDirectories')) mount(this) },
     slots: { inject: (_name, fn) => fn(), register(spec, component) { slots.set(spec.id ?? spec.key, { spec, component }) } },
   }
   client.apply(ctx)
@@ -320,7 +320,7 @@ test('SlotCore places packycode-gpt-fast after agent-team in conversation.input.
     effect: fn => fn(),
     get: name => (name === 'connection' ? { rpc: { call: async () => ({ ok: true, value: {} }) } } : undefined),
     modelDirectories: { directoryFor: () => ({ store: { getSnapshot: () => ({ current: null }), subscribe: () => () => {} } }) },
-    inject() {},
+    inject(names, mount) { if (names.includes('modelDirectories')) mount(this) },
     slots,
   })
 

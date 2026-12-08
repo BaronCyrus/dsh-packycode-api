@@ -4,7 +4,7 @@
 
 - API keys are stored through the DSH credential service as one `grant` record scoped to this plugin (`packycode-api/keys`), which lands in the local credentials file with the permissions DSH enforces (owner-only).
 - Keys never enter the settings document, the session transcript, logs, or an error message. `src/key-ring.js` returns key material only through `secrets()`, which is callable from the host half alone.
-- The browser receives key labels, states, and balances — never a key, and never a masked fragment of one. The RPC surface in `src/rpc.js` is the only way in.
+- The browser receives key labels, states, and balances — never a key, and never a masked fragment of one. The authenticated `/packycode-api` channel in `src/rpc.js` owns the account projections.
 - The plugin disables ambient discovery (`authContext.env` and `fileExists` resolve empty), so an exported `PACKY_CODE_API_KEY` cannot authenticate a request behind the user's back.
 - There is no fallback to another provider, another credential, or an unauthenticated request. When every stored key is disabled, the request fails with a message that says so.
 
@@ -14,6 +14,8 @@
 - Model traffic goes to the configured model host through the plugin's pi-ai adapter. Protocol-specific compatibility headers are applied host-side; credentials remain scoped to the selected plugin key.
 
 ## Antigravity requests
+
+- Local CLI management uses its own authenticated DSH Connection channel, `/antigravity-cli`, with the same browser-session and Host/Origin checks. It exposes `status`, `latest` and `install`. Its manager receives no PackyCode key store, provider or host settings.
 
 - The Settings installer fetches the platform manifest from Google’s Antigravity CLI updater, verifies the official binary download against its SHA-512 and checks the staged executable’s version before installing it in the per-user location. Existing executables take precedence. The browser can request installation and read version/status fields; the host owns all paths and download URLs.
 

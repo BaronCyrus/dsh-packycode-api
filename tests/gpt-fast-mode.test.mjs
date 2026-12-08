@@ -185,11 +185,12 @@ for (const generation of ['0.1', '0.2']) {
       on: () => () => {},
       get: () => undefined,
       inject(services, callback) {
+        if (services.includes('llm')) return callback(ctx)
         if (services.includes('settings')) return callback({ effect: ctx.effect, settings })
         if (services.includes('connection')) {
           return callback({
             effect: ctx.effect,
-            connection: { rpc: { handle(_ch, fn) { handler = fn; return () => {} } } },
+            connection: { rpc: { handle(channel, fn) { if (channel === '/packycode-api') handler = fn; return () => {} } } },
           })
         }
       },

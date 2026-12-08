@@ -22,7 +22,7 @@ const KEYS = [
 const CLAUDE_COVERAGE = { 'claude-opus-5-5': true, 'claude-sonnet-5-5': true, 'claude-haiku-5-5': true }
 
 /** The built settings page against a channel answering the CLI endpoints from `cli`. */
-async function page(t, cli, extraAnswers = {}) {
+async function page(t, cli, { agy = {}, packyAvailable = true } = {}) {
   let current = structuredClone(cli)
   const answers = {
     status: () => ({ activeId: 'cc', writable: true, hosts: {}, defaults: {}, keys: KEYS }),
@@ -38,14 +38,16 @@ async function page(t, cli, extraAnswers = {}) {
     'claude-cli/status': () => current,
     'claude-cli/install': () => (current = { ...current, install: { state: 'running', startedAt: 1 } }),
     'claude-cli/update': () => (current = { ...current, install: { state: 'running', action: 'update', startedAt: 1 } }),
-    ...extraAnswers,
   }
   const calls = []
-  const rpc = { async call(_channel, endpoint, payload) {
-    calls.push([endpoint, payload])
-    const answer = answers[endpoint]
+  const rpc = { async call(channel, method, payload) {
+    calls.push([channel, method, payload])
+    if (channel === '/antigravity-cli' && !agy[method]) {
+      return { ok: false, error: { code: 'gateway/internal', message: `transport failure for ${channel}/${method}: HTTP 405`, details: {} } }
+    }
+    const answer = channel === '/antigravity-cli' ? agy[method] : channel === '/packycode-api' && packyAvailable ? answers[method] : undefined
     return answer === undefined
-      ? { ok: false, error: { code: 'packycode/request-failed', message: 'PackyCode fixture: not under test', details: {} } }
+      ? { ok: false, error: { code: 'packycode/request-failed', message: 'Unknown PackyCode endpoint', details: {} } }
       : { ok: true, value: structuredClone(answer(payload)) }
   } }
   let client
@@ -92,7 +94,7 @@ test('the CLI card shows the installed CLI and its sessions, with no route to ch
   assert.ok(!content.includes('Claude 通道'))
   assert.ok(!content.includes(zh.cliOutdated))
   assert.equal(view.card().findAll(node => node.type === 'button' && text(node) === zh.cliUpdate).length, 0)
-  assert.equal(view.calls.some(([endpoint]) => endpoint === 'claude-cli/install' || endpoint === 'claude-cli/update'), false)
+  assert.equal(view.calls.some(([, endpoint]) => endpoint === 'claude-cli/install' || endpoint === 'claude-cli/update'), false)
 })
 
 test('an outdated CLI offers the update, which polls its progress and reports the new version', async t => {
@@ -105,7 +107,7 @@ test('an outdated CLI offers the update, which polls its progress and reports th
   await act(async () => view.button(zh.cliUpdate).props.onClick())
   await settle()
   // The browser sends no payload: what runs is decided on the host.
-  assert.equal(JSON.stringify(view.calls.find(([endpoint]) => endpoint === 'claude-cli/update')), JSON.stringify(['claude-cli/update', {}]))
+  assert.equal(JSON.stringify(view.calls.find(([, endpoint]) => endpoint === 'claude-cli/update')), JSON.stringify(['/packycode-api', 'claude-cli/update', {}]))
   assert.ok(text(view.card()).includes(zh.cliUpdating))
   const poll = view.timers.find(timer => timer.ms === 2_000)
   assert.ok(poll !== undefined, 'the panel polls the update')
@@ -138,7 +140,7 @@ test('a usable CLI behind npm\'s latest offers the update without marking it too
   assert.ok(content.includes('运行中的 CLI 会话 1 个'))
   await act(async () => view.button(zh.cliUpdate).props.onClick())
   await settle()
-  assert.equal(JSON.stringify(view.calls.find(([endpoint]) => endpoint === 'claude-cli/update')), JSON.stringify(['claude-cli/update', {}]))
+  assert.equal(JSON.stringify(view.calls.find(([, endpoint]) => endpoint === 'claude-cli/update')), JSON.stringify(['/packycode-api', 'claude-cli/update', {}]))
   assert.ok(text(view.card()).includes(zh.cliUpdating))
   const poll = view.timers.find(timer => timer.ms === 2_000)
   assert.ok(poll !== undefined, 'the panel polls the update')
@@ -173,7 +175,7 @@ test('a missing CLI offers the install, which then polls its progress', async t 
   assert.ok(text(view.card()).includes(zh.cliMissingHint))
   await act(async () => view.button(zh.cliInstall).props.onClick())
   await settle()
-  assert.ok(view.calls.some(([endpoint]) => endpoint === 'claude-cli/install'))
+  assert.ok(view.calls.some(([, endpoint]) => endpoint === 'claude-cli/install'))
   assert.ok(text(view.card()).includes(zh.cliInstalling))
   assert.ok(view.timers.some(timer => timer.ms === 2_000), 'the panel polls the install')
 })
@@ -203,45 +205,53 @@ test('the GPT coverage chip names both GPT-6.2 models', async t => {
 })
 
 
-test('Antigravity CLI can be installed from Settings before adding a key and shows its installed version', async t => {
-  let agy = { installed: false, install: { state: 'idle' } }
-  const view = await page(t, INSTALLED, {
-    status: () => ({ writable: true, hosts: {}, defaults: {}, keys: [] }),
-    groups: () => ({ descriptions: {}, keys: [] }),
-    'antigravity-cli/status': () => agy,
-    'antigravity-cli/latest': () => ({ version: '1.5.25' }),
-    'antigravity-cli/install': () => (agy = { installed: false, install: { state: 'running' } }),
-  })
+test('Antigravity Settings uses its own channel to install and poll while the PackyCode channel is unavailable', async t => {
+  let state = { installed: false, install: { state: 'idle' } }
+  const view = await page(t, INSTALLED, { packyAvailable: false, agy: {
+    status: () => state,
+    latest: () => ({ version: '1.5.25' }),
+    install: () => (state = { installed: false, install: { state: 'running' } }),
+  } })
   const card = () => view.root.root.findAllByType('section')
     .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
-  assert.ok(card(), 'Settings must show the Antigravity CLI card without a Gemini key')
-  assert.ok(text(card()).includes('官方版本 1.5.25'))
+  assert.ok(card() && text(card()).includes('官方版本 1.5.25'))
   const install = card().findAllByType('button').find(button => text(button) === '安装 Antigravity CLI')
-  assert.ok(install, 'the card offers an actual install button')
+  assert.ok(install)
   await act(async () => install.props.onClick())
   await settle()
-  assert.ok(view.calls.some(([name]) => name === 'antigravity-cli/install'))
   const poll = view.timers.find(item => item.ms === 2_000)
-  assert.ok(poll, 'an in-progress installation is polled')
-  agy = { installed: true, version: '1.5.25', path: '/home/user/.local/bin/agy', install: { state: 'succeeded' } }
+  assert.ok(poll)
+  state = { installed: true, version: '1.5.25', path: '/home/user/.local/bin/agy', install: { state: 'succeeded' } }
   await act(async () => poll.fn())
   await settle()
-  assert.ok(text(card()).includes('1.5.25'))
+  assert.ok(text(card()).includes(state.path))
   assert.ok(!card().findAllByType('button').some(button => text(button) === '安装 Antigravity CLI'))
+  assert.deepEqual(view.calls.filter(([ch]) => ch === '/antigravity-cli').map(([,method]) => method), ['status', 'latest', 'install', 'status'])
+  assert.ok(!view.calls.some(([ch, method]) => ch === '/packycode-api' && method.startsWith('antigravity-cli/')))
 })
 
-test('Antigravity CLI Settings reads the detected local version on first open and refresh', async t => {
+test('Antigravity CLI Settings reads the local version on first open and refresh', async t => {
   let version = '1.5.25'
-  const view = await page(t, INSTALLED, {
-    'antigravity-cli/status': () => ({ installed: true, version, path: '/home/user/.local/bin/agy', install: { state: 'idle' } }),
-  })
+  const view = await page(t, INSTALLED, { agy: {
+    status: () => ({ installed: true, version, path: '/home/user/.local/bin/agy', install: { state: 'idle' } }),
+    latest: () => ({}),
+  } })
   const card = () => view.root.root.findAllByType('section')
     .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
-  assert.ok(card() && text(card()).includes(version), 'Settings must show the installed Antigravity CLI version')
+  assert.ok(card() && text(card()).includes(version))
   version = '1.5.26'
   const refresh = card().findAllByType('button').find(button => text(button) === zh.cliRecheck)
   await act(async () => refresh.props.onClick())
   await settle()
   assert.ok(text(card()).includes(version))
-  assert.ok(view.calls.some(([name, payload]) => name === 'antigravity-cli/status' && payload.force === true))
+  assert.ok(view.calls.some(([ch, method, payload]) => ch === '/antigravity-cli' && method === 'status' && payload.force === true))
+})
+
+test('a host missing CLI management shows a host-specific explanation and the official guide', async t => {
+  const view = await page(t, INSTALLED)
+  const card = view.root.root.findAllByType('section')
+    .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
+  assert.equal(text(card.find(node => node.props.role === 'alert')), zh.agyHostUnavailable)
+  assert.ok(card.findByType('a').props.href.startsWith('https://antigravity.google/'))
+  assert.ok(!view.calls.some(([ch, method]) => ch === '/packycode-api' && method.startsWith('antigravity-cli/')))
 })

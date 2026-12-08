@@ -24,6 +24,7 @@ import { createBalanceReader } from './balance.js'
 import { createClaudeAgentBridge } from './claude-agent-tools.js'
 import { antigravityAccess, createAntigravityTransport, revokesAntigravityAccess } from './antigravity-transport.js'
 import { createAntigravityCliManager } from './antigravity-install.js'
+import { ANTIGRAVITY_CLI_CHANNEL, createAntigravityCliRpc } from './antigravity-cli-rpc.js'
 import { isAntigravityModel } from './antigravity-models.js'
 import { sessionUuid } from './claude-api.js'
 import { isClaudeCliOutdated } from './claude-binary.js'
@@ -75,13 +76,8 @@ import { createProfileSearchComposition } from './search-composition.js'
 import { createSearchController } from './search-controller.js'
 
 export const name = PLUGIN_ID
-/**
- * Only the model route is mandatory. `settings`, `web`, `connection`, and
- * `tools` are requested through `ctx.inject`: a profile without them (a
- * headless run, for one) must still boot with a working route instead of
- * blocking on a service it will never see.
- */
-export const inject = ['llm', 'credentials']
+/** Each feature acquires its own DSH services when they become available. */
+export const inject = []
 
 /** Host overrides and preferences; a profile that never sets them keeps the defaults. */
 export const Config = z.object({
@@ -123,7 +119,27 @@ export const Config = z.object({
   gptFastMode: live(z.boolean().default(DEFAULT_GPT_FAST_MODE)),
 })
 
+/** Mount each channel through the authenticated DSH Connection owned by its webServer scope. */
+function registerHostChannel(ctx, channel, handler) {
+  ctx.inject(['connection', 'webServer'], scope => {
+    const service = scope.connection
+    scope.effect(
+      () => typeof service.register === 'function'
+        ? service.register(scope, channel, handler)
+        : service.rpc.handle(channel, handler),
+      `${channel}: loopback RPC`,
+    )
+  })
+}
+
 export function apply(ctx, config) {
+  const cli = createAntigravityCliManager()
+  ctx.effect(() => () => cli.close(), 'Antigravity CLI installer')
+  registerHostChannel(ctx, ANTIGRAVITY_CLI_CHANNEL, createAntigravityCliRpc(cli))
+  ctx.inject(['llm', 'credentials'], scope => mountPackyCode(scope, config, ctx.fiber))
+}
+
+function mountPackyCode(ctx, config, profileFiber) {
   const ring = new PackyCodeKeyRing(ctx.credentials)
   const imageRing = new PackyCodeKeyRing(ctx.credentials, { recordId: IMAGE_KEY_RECORD_ID })
 
@@ -284,8 +300,6 @@ export function apply(ctx, config) {
     }),
     logger: ctx.logger,
   })
-  const antigravityCli = createAntigravityCliManager()
-  ctx.effect(() => () => antigravityCli.close(), 'packycode-api: Antigravity CLI installer')
   const antigravity = createAntigravityTransport({
     access(request) {
       let agent
@@ -481,7 +495,7 @@ export function apply(ctx, config) {
   ctx.on?.('llm/stream', autoReview.listener)
 
   ctx.inject(['settings'], settingsCtx => connectSettings(settingsCtx, {
-    ctx,
+    ctx, profileFiber,
     Config,
     namespace: SETTINGS_NAMESPACE,
     source: () => source(),
@@ -557,7 +571,6 @@ export function apply(ctx, config) {
       }
     },
     pluginManager: createPackyCodePluginManager(),
-    antigravityCli,
     claude: Object.freeze({
       async status({ force = false } = {}) {
         return { ...(await claudeCli.status({ force })), processes: cliTransport.stats() }
@@ -587,23 +600,7 @@ export function apply(ctx, config) {
       network,
     }),
   })
-  /**
-   * The shipped Connection getter retains its own service context, whose row
-   * need not inject webServer. Register with our injected context explicitly:
-   * a first hot install then mounts the channel without rebuilding Connection.
-   * The native registry still owns admission and the wire protocol. Its
-   * explicit-owner entry is internal, so retain the public RPC contract for
-   * other Connection implementations. A headless profile can omit this scope.
-   */
-  ctx.inject(['connection', 'webServer'], connectionCtx => {
-    const service = connectionCtx.connection
-    connectionCtx.effect(
-      () => typeof service.register === 'function'
-        ? service.register(connectionCtx, CHANNEL, handler)
-        : service.rpc.handle(CHANNEL, handler),
-      'packycode-api: loopback account RPC',
-    )
-  })
+  registerHostChannel(ctx, CHANNEL, handler)
 
   ctx.inject(['tools', 'attachments'], imageCtx => {
     const store = imageCtx.attachments

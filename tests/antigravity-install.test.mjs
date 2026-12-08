@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 
-import { antigravityInstallPath, locateAntigravity } from '../src/antigravity-acp.js'
+import { antigravityInstallPath, locateAntigravity } from '../src/antigravity-binary.js'
+import { createAntigravityCliRpc } from '../src/antigravity-cli-rpc.js'
 import { antigravityPlatform, createAntigravityCliManager } from '../src/antigravity-install.js'
 
 const manifestRoot = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/'
@@ -51,19 +52,34 @@ test('release and target selection use Google platform names and the path ACP wi
 test('status is local; a single shared install verifies the binary and exposes its usable version', async t => {
   const gate = Promise.withResolvers()
   const f = await fixture(t, { download: async () => { await gate.promise; return new Response(bytes) } })
-  assert.deepEqual(await f.manager.status(), { installed: false, supported: true, install: { state: 'idle' } })
+  const rpc = createAntigravityCliRpc(f.manager)
+  assert.deepEqual(await rpc('status'), { ok: true, value: { installed: false, supported: true, install: { state: 'idle' } } })
   assert.deepEqual(f.calls, [])
-  assert.deepEqual(await f.manager.latest(), { version })
+  assert.deepEqual(await rpc('latest', { force: true }), { ok: true, value: { version } })
+  const started = await rpc('install', { url: 'https://example.invalid/payload', path: 'ignored' })
+  assert.equal(started.value.install.state, 'running')
   const job = f.manager.install()
   assert.equal(f.manager.install(), job)
   assert.equal((await f.manager.status()).install.state, 'running')
   gate.resolve()
   await job
-  assert.deepEqual(await f.manager.status(), { installed: true, supported: true, version, path: f.target, install: { state: 'succeeded' } })
+  assert.deepEqual(await rpc('status'), { ok: true, value: { installed: true, supported: true, version, path: f.target, install: { state: 'succeeded' } } })
   assert.equal(locateAntigravity({ home: f.home, env: f.env }), f.target)
   await f.manager.install()
   assert.equal(f.calls.length, 2, 'existing installs are left alone and the manifest was shared')
   assert.deepEqual(await readdir(dirname(f.target)), [basename(f.target)])
+})
+
+test('the CLI channel only serves management methods and keeps unexpected host errors private', async () => {
+  const fail = () => { throw new Error('private fixture detail') }
+  const rpc = createAntigravityCliRpc({ status: fail, latest: fail, install: fail })
+  for (const method of ['status', 'latest', 'install']) {
+    const reply = await rpc(method)
+    assert.deepEqual(reply, { ok: false, error: { code: 'antigravity-cli/request-failed', message: 'Antigravity CLI management request failed', details: {} } })
+  }
+  for (const method of ['keys/add', 'hosts/update', 'close', '__proto__']) {
+    assert.equal((await rpc(method)).error.code, 'antigravity-cli/unknown-method')
+  }
 })
 
 test('invalid manifests, changed payloads and version mismatches cannot install a binary', async t => {

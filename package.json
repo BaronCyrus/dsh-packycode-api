@@ -1,6 +1,6 @@
 {
   "name": "dsh-packycode-api",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "packageManager": "pnpm@10.32.1",
   "description": "Use PackyCode API keys in DeepSeek Harness with multi-protocol models, image generation and editing, separate key rings, and balance display",
   "type": "module",
@@ -38,7 +38,6 @@
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-model-selection",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-tool"
       ],

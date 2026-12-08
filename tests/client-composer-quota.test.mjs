@@ -58,7 +58,7 @@ function composerFixture(t) {
       state: { getSnapshot: () => ({ phase: 'plain', draft: '', occurrences: [] }) }, setDraft() {},
     }) } } })[name],
     modelDirectories: { directoryFor: () => ({ store: directory }) },
-    inject(names, fn) { if (names.includes('sessions') && names.includes('conversation')) fn(ctx) },
+    inject(names, fn) { if (names.includes('modelDirectories') || (names.includes('sessions') && names.includes('conversation'))) fn(ctx) },
     slots: { inject: (_name, fn) => fn(), register(spec, component) { slots.set(spec.id ?? spec.key, { spec, component }) } },
   }
   client.apply(ctx)
@@ -326,7 +326,7 @@ test('the Settings toggle defaults to showing composer balances and can hide and
       },
     })[name],
     modelDirectories: { directoryFor: () => ({ store: directory }) },
-    inject(names, fn) { if (names.includes('sessions') && names.includes('conversation')) fn(ctx) },
+    inject(names, fn) { if (names.includes('modelDirectories') || (names.includes('sessions') && names.includes('conversation'))) fn(ctx) },
     slots: { inject: (_name, fn) => fn(), register(spec, component) { slots.set(spec.id ?? spec.key, { spec, component }) } },
   }
   client.apply(ctx)

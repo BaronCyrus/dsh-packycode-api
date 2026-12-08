@@ -26,6 +26,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createCachedRead } from './cached-read.js'
+import { parseSemver } from './semver.js'
+
+export { parseSemver } from './semver.js'
 import { ambientFetch, boundedFetch } from './request.js'
 
 export { ambientFetch, waitForSharedRequest } from './request.js'
@@ -101,14 +104,6 @@ export function installFailure(output) {
   const unreachable = lines.find(line => UNREACHABLE.test(line))
   if (unreachable !== undefined) return { reason: 'unreachable', ...registryHost(unreachable) }
   return undefined
-}
-
-/** Parse a strict `x.y.z[-pre][+build]` version; anything else is undefined. */
-export function parseSemver(value) {
-  if (typeof value !== 'string') return undefined
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(value.trim())
-  if (match === null) return undefined
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), pre: match[4] }
 }
 
 /** Compare two versions: -1/0/1, or undefined when either side is not semver. */

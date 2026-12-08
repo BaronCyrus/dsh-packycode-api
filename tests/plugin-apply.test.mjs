@@ -70,8 +70,8 @@ test('registers one route and one directory entry, and defers the browser surfac
   apply(ctx, { claudeCliPath: NO_CLI })
 
   assert.equal(name, 'packycode-api')
-  // A profile without a browser surface must still boot: only the route is mandatory.
-  assert.deepEqual(inject, ['llm', 'credentials'])
+  // Each branch waits for its own dependencies.
+  assert.deepEqual(inject, [])
 
   assert.equal(registered.adapters.length, 1)
   assert.deepEqual(registered.adapters[0].providers, ['packycode'])
@@ -91,9 +91,8 @@ test('registers one route and one directory entry, and defers the browser surfac
   // `webServer` rides with `connection`: channel registration writes through
   // `owner.webServer`, so a scope holding only `connection` cannot register.
   // `web` carries the search providers; a profile without it still boots.
-  assert.deepEqual(ctx.injected, [['settings'], ['web'], ['connection', 'webServer'], ['tools', 'attachments']])
-  assert.equal(registered.rpc.length, 1)
-  assert.equal(registered.rpc[0].channel, '/packycode-api')
+  assert.deepEqual(ctx.injected, [['connection', 'webServer'], ['llm', 'credentials'], ['settings'], ['web'], ['connection', 'webServer'], ['tools', 'attachments']])
+  assert.deepEqual(registered.rpc.map(item => item.channel).sort(), ['/antigravity-cli', '/packycode-api'])
   assert.ok(registered.effects.some(label => label.includes('loopback')))
 
   // The CLI is a transport, never a tool the model sees: nothing is registered
@@ -104,7 +103,7 @@ test('registers one route and one directory entry, and defers the browser surfac
   // The route follows the key's groups; 1.3.4's route pin is gone with the 1.2 settings.
   for (const field of ['claudeTransport', 'claudeCliMode', 'claudeCliCwd']) assert.equal(Object.hasOwn(Config.dict, field), false)
   assert.doesNotThrow(() => Config({ claudeTransport: 'http' }), 'a profile still holding the pin loads')
-  const cli = await registered.rpc[0].handler('claude-cli/status')
+  const cli = await registered.rpc.find(item => item.channel === '/packycode-api').handler('claude-cli/status')
   assert.equal(cli.ok, true)
   assert.equal(cli.value.installed, false)
   assert.equal(cli.value.configuredPath, NO_CLI)
@@ -119,7 +118,7 @@ test('native image generation remains registered after CLI delegation is removed
   const { ctx, registered } = stubContext()
   ctx.attachments = { saveImage() {}, readImage() {} }
   apply(ctx)
-  const reply = await registered.rpc[0].handler('images/keys/add', { key: 'sk-image-fixture', label: 'images' })
+  const reply = await registered.rpc.find(item => item.channel === '/packycode-api').handler('images/keys/add', { key: 'sk-image-fixture', label: 'images' })
   assert.equal(reply.ok, true)
   assert.deepEqual(registered.tools.map(tool => tool.name), ['packycode_image_generate'])
   assert.equal(typeof registered.tools[0].execute, 'function')
@@ -196,7 +195,7 @@ test('the registered route clarifies only the initiating session cwd and follows
 test('the RPC surface refuses key material and answers status without one', async () => {
   const { ctx, registered } = stubContext()
   apply(ctx)
-  const handler = registered.rpc[0].handler
+  const handler = registered.rpc.find(item => item.channel === '/packycode-api').handler
 
   const status = await handler('status')
   assert.equal(status.ok, true)
@@ -231,7 +230,7 @@ test('original image RPC uses a cancellable read-only session observation and al
     return { get events() { if (broken) throw new Error('storage unavailable'); return [] }, [Symbol.dispose]() { released += 1 } }
   } } : undefined
   apply(ctx)
-  const rpc = registered.rpc[0].handler
+  const rpc = registered.rpc.find(item => item.channel === '/packycode-api').handler
   const request = { sessionId: 'image-session', attachmentId: `sha256:${'a'.repeat(64)}` }
   assert.equal((await rpc('images/original', request, signal)).ok, false)
   assert.equal(released, 1)
@@ -264,7 +263,7 @@ test('diagnostics report how requests to the PackyCode hosts ended, with stored 
   ctx.get = service => (service === 'sessionQuery' ? sessions : undefined)
   apply(ctx, Config({ claudeCliPath: NO_CLI }))
   assert.ok(registered.effects.includes('packycode-api: network diagnostics'))
-  const handler = registered.rpc[0].handler
+  const handler = registered.rpc.find(item => item.channel === '/packycode-api').handler
   const key = 'sk-network-fixture-0123456789'
   assert.equal((await handler('keys/add', { key, label: 'network' })).ok, true)
 

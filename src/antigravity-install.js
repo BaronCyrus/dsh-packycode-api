@@ -9,9 +9,9 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 
-import { antigravityInstallPath, isolatedAntigravityEnvironment, locateAntigravity } from './antigravity-acp.js'
+import { antigravityInstallPath, isolatedAntigravityEnvironment, locateAntigravity } from './antigravity-binary.js'
 import { createCachedRead } from './cached-read.js'
-import { parseSemver } from './plugin-version.js'
+import { parseSemver } from './semver.js'
 import { ambientFetch, boundedFetch } from './request.js'
 
 const run = promisify(execFile)

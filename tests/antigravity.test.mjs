@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 
-import { locateAntigravity } from '../src/antigravity-acp.js'
+import { locateAntigravity } from '../src/antigravity-binary.js'
 import { isAntigravityModel } from '../src/antigravity-models.js'
 import { createKeyChooser } from '../src/key-chooser.js'
 import { antigravityAccess, createAntigravityTransport, revokesAntigravityAccess } from '../src/antigravity-transport.js'

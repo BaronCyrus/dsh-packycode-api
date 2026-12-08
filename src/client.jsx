@@ -1,8 +1,8 @@
 /**
  * Browser half: the PackyCode settings page and the composer balance chip.
  *
- * Every number here comes from the host over the plugin's own loopback RPC
- * channel; no key material crosses it, and each read is a bounded projection
+ * Every number here comes from a host RPC channel; no key material crosses
+ * the connection, and each read is a bounded projection
  * the host built.
  *
  * @module dsh-packycode-api/client
@@ -11,6 +11,7 @@
 import * as react from 'react'
 
 import communityQr from '../docs/assets/qq-group.jpeg'
+import { ANTIGRAVITY_CLI_CHANNEL } from './antigravity-cli-rpc.js'
 import { ANTIGRAVITY_MODELS, GEMINI_GROUP } from './antigravity-models.js'
 import { en, zh } from './client-copy.js'
 import { STYLE } from './client-style.js'
@@ -51,18 +52,18 @@ const MODEL_FAMILIES = [
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 /**
- * The one way this bundle talks to the host. The transport drops an
+ * Bind a DSH host channel. The transport drops an
  * `undefined` payload and the channel's envelope requires the field, so every
  * call carries an object.
  */
-function channelCaller(rpc) {
-  return (endpoint, payload = {}, signal) => rpc.call(CHANNEL, endpoint, payload, signal).then(response => {
-    if (!response?.ok) throw new Error(response?.error?.message ?? 'PackyCode RPC failed')
+function channelCaller(rpc, channel) {
+  return (endpoint, payload = {}, signal) => rpc.call(channel, endpoint, payload, signal).then(response => {
+    if (!response?.ok) throw Object.assign(new Error(response?.error?.message ?? 'DSH RPC failed'), { code: response?.error?.code })
     return response.value
   })
 }
 
-const useCaller = rpc => react.useMemo(() => channelCaller(rpc), [rpc])
+const useCaller = (rpc, channel) => react.useMemo(() => channelCaller(rpc, channel), [rpc, channel])
 
 function clearMessage(error) {
   const text = typeof error?.message === 'string' && error.message.length > 0 ? error.message : String(error)
@@ -80,7 +81,7 @@ function notifyWindow(name) {
 const gptStateCache = new WeakMap()
 
 function useGptFastState(rpc, enabled = true) {
-  const call = useCaller(rpc)
+  const call = useCaller(rpc, CHANNEL)
   const [state, setState] = react.useState(() => (enabled ? gptStateCache.get(rpc) : undefined))
   const [unavailable, setUnavailable] = react.useState(false)
   const [busy, setBusy] = react.useState(false)
@@ -971,7 +972,7 @@ function installFailure(cli, t) {
 }
 
 /** Shared local detection, one-click actions and polling while a host-side installation runs. */
-function useCliControls(call, namespace) {
+function useCliControls(call) {
   const [cli, setCli] = react.useState()
   const [checking, setChecking] = react.useState(false)
   const [submitting, setSubmitting] = react.useState(false)
@@ -980,12 +981,12 @@ function useCliControls(call, namespace) {
   const read = react.useCallback(async (method, payload, reportFailure = true) => {
     const id = ++revision.current
     try {
-      const value = await call(`${namespace}/${method}`, payload)
+      const value = await call(method, payload)
       if (id === revision.current) setCli(value)
     } catch (failure) {
       if (reportFailure && id === revision.current) setError(clearMessage(failure))
     }
-  }, [call, namespace])
+  }, [call])
   const check = react.useCallback((force = false) => {
     setChecking(true)
     setError(undefined)
@@ -1015,14 +1016,20 @@ function useCliControls(call, namespace) {
   return { cli, checking, running: submitting || installing, error, check, install: () => action('install'), update: () => action('update') }
 }
 
-function AntigravityCliCard({ call, t }) {
-  const { cli, checking, running, error, check, install } = useCliControls(call, 'antigravity-cli')
+function AntigravityCliCard({ rpc, t }) {
+  const hostCall = useCaller(rpc, ANTIGRAVITY_CLI_CHANNEL)
+  const call = react.useCallback(async (method, payload) => {
+    try { return await hostCall(method, payload) } catch (failure) {
+      throw new Error(t(failure?.code === 'antigravity-cli/request-failed' ? 'agyHostFailed' : 'agyHostUnavailable'))
+    }
+  }, [hostCall, t])
+  const { cli, checking, running, error, check, install } = useCliControls(call)
   const [latest, setLatest] = react.useState()
   const revision = react.useRef(0)
   const readLatest = react.useCallback(async (force = false) => {
     const id = ++revision.current
     try {
-      const value = await call('antigravity-cli/latest', { force })
+      const value = await call('latest', { force })
       if (id === revision.current) setLatest(value.version)
     } catch { /* Local version and installation remain available offline. */ }
   }, [call])
@@ -1064,7 +1071,8 @@ function AntigravityCliCard({ call, t }) {
 }
 
 function ClaudeCliCard({ call, t }) {
-  const { cli, checking, running, error, check, install, update } = useCliControls(call, 'claude-cli')
+  const callCli = react.useCallback((method, payload) => call(`claude-cli/${method}`, payload), [call])
+  const { cli, checking, running, error, check, install, update } = useCliControls(callCli)
 
   const usable = cli?.installed === true && cli.version !== undefined
   const outdated = usable && cli.outdated === true
@@ -1287,14 +1295,14 @@ function VersionCard({ call, t }) {
 // ── the page and the composer chip ──────────────────────────────────────────
 
 function PackyCodeSection({ rpc, t }) {
-  const call = useCaller(rpc)
+  const call = useCaller(rpc, CHANNEL)
   return (
     <div className="pkc">
       <p className="pkc-intro">{t('intro')}</p>
       <AccountsCard call={call} t={t} />
       <PackyCodeImagesCard call={call} t={t} />
       <ClaudeCliCard call={call} t={t} />
-      <AntigravityCliCard call={call} t={t} />
+      <AntigravityCliCard rpc={rpc} t={t} />
       <ModelsCard call={call} t={t} />
       <SearchCard call={call} t={t} />
       <AutoReviewCard call={call} t={t} />
@@ -1312,7 +1320,7 @@ function PackyCodeSection({ rpc, t }) {
 const COMPACTION_LABELS = { running: 'cliCompacting', completed: 'cliCompacted', interrupted: 'cliCompactInterrupted', failed: 'cliCompactFailed' }
 
 function PackyCodeComposerQuota({ rpc, t, directory, sessionId, session }) {
-  const call = useCaller(rpc)
+  const call = useCaller(rpc, CHANNEL)
   const snapshot = react.useSyncExternalStore(
     listener => directory.subscribe(listener),
     () => directory.getSnapshot(),
@@ -1539,7 +1547,7 @@ function PackyCodeGptFastOption({ rpc, t, directory, locked, reportFailure }) {
   )
 }
 
-export const inject = ['slots', 'locale', 'connection', 'modelDirectories']
+export const inject = ['slots', 'locale', 'connection']
 
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'packycode-api: copy')
@@ -1552,7 +1560,7 @@ export function apply(ctx) {
   }, 'packycode-api: style')
   const connection = ctx.get('connection')
   const t = ctx.locale.bind(NS)
-  const call = channelCaller(connection.rpc)
+  const call = channelCaller(connection.rpc, CHANNEL)
   installImagePresentation(ctx, t, call)
   ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
     name: 'tool.call.toolview', key: 'claude_code', inject: () => ({ t }),
@@ -1573,6 +1581,10 @@ export function apply(ctx) {
     locale: NS,
     inject: () => ({ rpc: connection.rpc, t }),
   }, PackyCodeSection))
+  ctx.inject(['modelDirectories'], scope => registerComposerSlots(scope, connection, call, t))
+}
+
+function registerComposerSlots(ctx, connection, call, t) {
   ctx.slots.inject('conversation.input.model.options', () => ctx.slots.register({
     name: 'conversation.input.model.options',
     id: 'packycode-gpt-fast',

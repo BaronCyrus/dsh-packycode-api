@@ -26,6 +26,7 @@ function makeContext({ installSection = true, update = true } = {}) {
     },
     get: () => undefined,
     inject(services, callback) {
+      if (services.includes('llm')) return callback(ctx)
       seen.injected.push(services)
       if (services.includes('settings')) {
         const settings = {
@@ -50,6 +51,7 @@ function makeContext({ installSection = true, update = true } = {}) {
           connection: {
             rpc: {
               handle(channel, handler) {
+                if (channel !== '/packycode-api') return () => {}
                 seen.handler = handler
                 seen.channel = channel
                 return () => {}
@@ -120,6 +122,32 @@ test('a profile without a settings provider still serves its route', () => {
   apply(ctx)
   assert.equal(seen.installed, undefined)
   assert.equal(seen.adapters.length, 1)
-  assert.deepEqual(seen.injected, [['settings'], ['web'], ['connection', 'webServer'], ['tools', 'attachments']])
+  assert.deepEqual(seen.injected, [['connection', 'webServer'], ['settings'], ['web'], ['connection', 'webServer'], ['tools', 'attachments']])
   assert.equal(seen.channel, '/packycode-api')
+})
+
+test('settings under the model scope still configure and update the owning profile row', async () => {
+  const { ctx, seen } = makeContext()
+  const inject = ctx.inject.bind(ctx)
+  const profileFiber = { entry: { options: { id: 'alternate-packy-row' } } }
+  ctx.fiber = profileFiber
+  const writes = []
+  let configuredOwner
+  ctx.inject = (services, mount) => {
+    if (!services.includes('llm')) return inject(services, mount)
+    const modelScope = Object.create(ctx)
+    modelScope.fiber = {}
+    modelScope.inject = (deps, callback) => deps.includes('settings')
+      ? callback({ effect: ctx.effect, settings: {
+        configure(_policy, owner) { configuredOwner = owner; return () => {} },
+        async update(id, patch) { writes.push([id, patch]) },
+      } })
+      : inject(deps, callback)
+    return mount(modelScope)
+  }
+  apply(ctx)
+  assert.equal(configuredOwner, profileFiber)
+  const reply = await seen.handler('gpt/update', { gptFastMode: true })
+  assert.equal(reply.ok, true)
+  assert.deepEqual(writes, [['alternate-packy-row', { gptFastMode: true }]])
 })

@@ -147,6 +147,7 @@ test('updating route settings through RPC hot-replaces the registered route retr
     },
     get: () => undefined,
     inject(services, callback) {
+      if (services.includes('llm')) return callback(ctx)
       if (services.includes('settings')) {
         return callback({
           effect: ctx.effect,
@@ -166,7 +167,7 @@ test('updating route settings through RPC hot-replaces the registered route retr
       if (services.includes('connection')) {
         return callback({
           effect: ctx.effect,
-          connection: { rpc: { handle(_ch, fn) { handler = fn; return () => {} } } },
+          connection: { rpc: { handle(channel, fn) { if (channel === '/packycode-api') handler = fn; return () => {} } } },
         })
       }
     },

@@ -22,7 +22,7 @@ const COOKIE = 'fixture-session=authenticated'
  * Services live in sibling fibers, as they do in Loader: providing webServer
  * on the root would accidentally authorize reads without an inject.
  */
-async function runningHost(t, { Context, Connection }, { withWebServer = true } = {}) {
+async function runningHost(t, { Context, Connection }, { withWebServer = true, withModels = true } = {}) {
   // The settings routes make one network request, npm's newest Claude Code
   // release for the CLI card; answered here, no request below waits on npm.
   const refused = stubClaudeLatest(t)
@@ -30,10 +30,13 @@ async function runningHost(t, { Context, Connection }, { withWebServer = true } 
   const ctx = new Context()
   const routes = new Map()
   let connectionStarts = 0
-  await ctx.plugin({ name: 'existing-model-and-credential-services', apply(owner) {
+  await ctx.plugin({ name: 'existing-credential-service', apply(owner) {
     owner.provide('credentials', fakeCredentials())
-    owner.provide('llm', { registerAdapter: () => () => {}, registerConfigurableProviders: () => () => {} })
   } })
+  const modelPlugin = { name: 'existing-model-service', apply(owner) {
+    owner.provide('llm', { registerAdapter: () => () => {}, registerConfigurableProviders: () => () => {} })
+  } }
+  let modelFiber = withModels ? await ctx.plugin(modelPlugin) : undefined
   const webPlugin = { name: 'existing-web-server', apply(owner) {
     owner.provide('webServer', {
       register(route) {
@@ -64,8 +67,8 @@ async function runningHost(t, { Context, Connection }, { withWebServer = true } 
     .flatMap(runtime => [...runtime.fibers].map(fiber => fiber.await())))
   // node:http permits the hostile Host header needed to exercise rebinding
   // rejection; Fetch can replace that forbidden header with the URL's host.
-  const request = (method = 'status', { payload = null, headers = {}, cookie = true, body } = {}) => new Promise((resolve, reject) => {
-    const outgoing = httpRequest(`${base}/packycode-api/${method}`, {
+  const request = (method = 'status', { channel = '/packycode-api', payload = null, headers = {}, cookie = true, body } = {}) => new Promise((resolve, reject) => {
+    const outgoing = httpRequest(`${base}${channel}/${method}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(cookie ? { cookie: COOKIE } : {}), ...headers },
     }, incoming => {
@@ -82,6 +85,8 @@ async function runningHost(t, { Context, Connection }, { withWebServer = true } 
     ctx, routes, base, request, settled,
     // A CLI path that cannot exist keeps the status probe off any real Claude Code CLI.
     async install() { const fiber = await ctx.plugin(packycode, { claudeCliPath: '/nonexistent/packycode-registration-cli' }); await settled(); return fiber },
+    async addModels() { modelFiber = await ctx.plugin(modelPlugin); await settled() },
+    async removeModels() { await modelFiber.dispose(); await settled() },
     async removeWebServer() { await webFiber.dispose(); await settled() },
     async addWebServer() { webFiber = await ctx.plugin(webPlugin); await settled() },
     assertUnrestarted() {
@@ -98,7 +103,7 @@ for (const host of hosts) {
     assert.equal((await env.request()).status, 405, 'there is no plugin before first install')
     const fiber = await env.install()
     assert.equal(fiber.state, 2, 'the plugin itself loaded')
-    for (const method of ['status', 'search/status', 'models/status', 'composer/status', 'gpt/status', 'antigravity-cli/status']) {
+    for (const method of ['status', 'search/status', 'models/status', 'composer/status', 'gpt/status']) {
       const response = await env.request(method)
       assert.equal(response.status, 200, `${method} must be available immediately after install`)
       const parsed = host.responseSchema.parse(await response.json())
@@ -143,6 +148,34 @@ for (const host of hosts) {
     env.assertUnrestarted()
   })
 
+  test(`${host.name}: CLI management works before model services exist and survives their disposal`, async t => {
+    const env = await runningHost(t, host, { withModels: false })
+    const cli = { channel: '/antigravity-cli' }
+    const plugin = await env.install()
+    assert.equal(plugin.state, 2)
+    const check = async () => {
+      const response = await env.request('status', cli)
+      assert.equal(response.status, 200)
+      const { result } = host.responseSchema.parse(await response.json())
+      assert.equal(result.ok, true)
+      assert.equal(typeof result.value.installed, 'boolean')
+    }
+    await check()
+    assert.equal((await env.request()).status, 405, 'PackyCode RPC has not been mounted')
+    assert.equal((await env.request('install', { ...cli, cookie: false })).status, 401)
+    assert.equal((await env.request('install', { ...cli, headers: { origin: 'http://evil.invalid' } })).status, 403)
+    await env.addModels()
+    assert.equal((await env.request()).status, 200)
+    const legacy = await env.request('antigravity-cli/status')
+    assert.equal(host.responseSchema.parse(await legacy.json()).result.ok, false, 'PackyCode no longer handles CLI management')
+    await env.removeModels()
+    assert.equal((await env.request()).status, 405)
+    await check()
+    await plugin.dispose()
+    assert.equal((await env.request('status', cli)).status, 405)
+    env.assertUnrestarted()
+  })
+
   test(`${host.name}: RPC follows optional webServer availability and cleans up its own scope`, async t => {
     const env = await runningHost(t, host, { withWebServer: false })
     const plugin = await env.install()
@@ -150,11 +183,13 @@ for (const host of hosts) {
     assert.equal(env.routes.size, 0)
     await env.addWebServer()
     assert.equal((await env.request()).status, 200)
+    assert.equal((await env.request('status', { channel: '/antigravity-cli' })).status, 200)
     await env.removeWebServer()
     assert.equal(env.routes.size, 0, 'losing the injected webServer must remove its RPC route')
     assert.equal(plugin.state, 2, 'the model route remains loaded')
     await env.addWebServer()
     assert.equal((await env.request()).status, 200)
+    assert.equal((await env.request('status', { channel: '/antigravity-cli' })).status, 200)
     env.assertUnrestarted()
   })
 }

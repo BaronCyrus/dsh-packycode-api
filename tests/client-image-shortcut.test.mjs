@@ -46,7 +46,7 @@ function fixture(options = {}) {
       state: { getSnapshot: () => ({ phase: 'plain', draft: '', occurrences: [] }) }, setDraft: text => drafts.push(text),
     }) } } })[name],
     modelDirectories: { directoryFor: () => ({ store: directory }) },
-    inject(names, fn) { if (names.includes('sessions') && names.includes('conversation')) fn(ctx) },
+    inject(names, fn) { if (names.includes('modelDirectories') || (names.includes('sessions') && names.includes('conversation'))) fn(ctx) },
     slots: { inject: (_name, fn) => fn(), register(spec, component) { slots.set(spec.id ?? spec.key, { spec, component }) } },
   }
   client.apply(ctx)

@@ -315,11 +315,12 @@ test('apply wires the dedicated image ring, live settings, native tool and remov
     on: (event, listener) => listeners.set(event, listener),
     effect: callback => callback(),
     inject(services, callback) {
+      if (services.includes('llm')) return callback(ctx)
       if (services.includes('settings')) return callback({ settings: {
         installSection(_ctx, _ns, _schema, _initial, hooks) { hooks.setSource(() => configuration) },
         async update(_ns, patch) { configuration = { ...configuration, ...patch } },
       } })
-      if (services.includes('connection')) return callback({ effect: ctx.effect, connection: { rpc: { handle(_channel, value) { handler = value } } } })
+      if (services.includes('connection')) return callback({ effect: ctx.effect, connection: { rpc: { handle(channel, value) { if (channel === '/packycode-api') handler = value } } } })
       if (services.includes('tools')) return callback({
         tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
         attachments: services.includes('attachments') ? { saveImage() {}, readImage() {} } : undefined,

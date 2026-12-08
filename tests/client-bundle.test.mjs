@@ -38,7 +38,7 @@ test('the client bundle carries the loader wrapper and exports apply/inject', { 
   assert.equal(typeof spec.factory, 'function')
   const exports = spec.factory(stubRequire)
   assert.equal(typeof exports.apply, 'function')
-  assert.deepEqual([...exports.inject], ['slots', 'locale', 'connection', 'modelDirectories'])
+  assert.deepEqual([...exports.inject], ['slots', 'locale', 'connection'])
 })
 
 test('every channel call carries a payload object', () => {
