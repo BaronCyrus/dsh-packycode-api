@@ -7,6 +7,7 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import { openAntigravitySession } from './antigravity-acp.js'
 import { locateAntigravity } from './antigravity-binary.js'
 import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
+import { geminiTableContext } from './gemini-table-files.js'
 import { FORWARDED_SOURCES } from './claude-user-text.js'
 import { currentRequest } from './request-context.js'
 import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
@@ -245,7 +246,7 @@ function outputEvents(stream, model, apiKey) {
 }
 
 /** A process belongs to one DSH session, model, workspace and selected key. */
-export function createAntigravityTransport({ binary = locateAntigravity, access = () => ({}), open = openAntigravitySession, platform = process.platform } = {}) {
+export function createAntigravityTransport({ binary = locateAntigravity, access = () => ({}), open = openAntigravitySession, platform = process.platform, tableFiles } = {}) {
   const sessions = new Map()
   const interrupted = new Map()
   const live = new Set()
@@ -302,8 +303,11 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, effort, purpose: request.purpose, maxOutputTokens, cwd: request.cwd, toolsEnabled, sandboxedTools, signal })
       signal.throwIfAborted()
       output.start()
+      const files = platform === 'win32' && sandboxedTools && typeof tableFiles === 'function'
+        ? await geminiTableContext(request.messages, (queries, deadline) => tableFiles(request, queries, deadline), signal, apiKey) : undefined
+      signal.throwIfAborted()
       entry.pendingUserId = userId
-      const result = await entry.cli.prompt(blocks, {
+      const result = await entry.cli.prompt(files ? [files, ...blocks] : blocks, {
         ...policy, effort, signal,
         update(event) {
           if (sandboxedTools && (event?.sessionUpdate === 'tool_call' || event?.sessionUpdate === 'tool_call_update')) markTool()

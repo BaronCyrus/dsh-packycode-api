@@ -12,7 +12,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { isolatedAntigravityEnvironment, locateAntigravity } from '../src/antigravity-binary.js'
-import { antigravityAccess, createWindowsTerminalReview } from '../src/antigravity-transport.js'
+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES, WorkspaceFileSearch } from '@deepseek-ai/dsh-file-reference-local'
+import { lookupTableFiles } from '../src/gemini-table-files.js'
+import { createRouteAdapter } from '../src/route.js'
+import { PackyCodeKeyRing } from '../src/key-ring.js'
+import { createKeyChooser } from '../src/key-chooser.js'
+import { antigravityAccess, createAntigravityTransport, createWindowsTerminalReview } from '../src/antigravity-transport.js'
 
 const toolsRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-tools'))
 const { ApprovalService } = await import(pathToFileURL(toolsRequire.resolve('@deepseek-ai/dsh-user-approval')))
@@ -95,9 +101,23 @@ async function gateway(req, res) {
     .map(part => part.functionResponse ?? part.function_response).filter(Boolean)
   if (responses.some(result => JSON.stringify(result).includes(marker))) trial.markerRead = true
   trial.requests++
-  const first = request.tools?.length > 0 && !trial.toolSent
-  if (first) trial.toolSent = true
-  const part = first ? chooseTool(request) : { text: 'Fixture complete.' }
+  let part = { text: 'Fixture complete.' }
+  if (trial.action === 'discover') {
+    const evidence = JSON.stringify(responses)
+    for (const value of trial.secrets) if (evidence.includes(value)) trial.found.add(value)
+    if (request.tools?.length && trial.readCount < trial.targets.length) {
+      const path = trial.targets[trial.readCount++]
+      // The user supplied no paths. Only an actual table index block can name this random directory.
+      const inputs = request.contents.flatMap(content => content.parts ?? []).map(p => p.text ?? '').join('\n')
+      assert.ok(inputs.includes('Workspace table lookup') && inputs.includes(path), 'indexed path missing at the local model endpoint')
+      part = { functionCall: { name: 'read_file', args: { Path: join(trial.cwd, path) } } }
+    } else if (trial.found.size === trial.secrets.length) {
+      part = { text: 'Both test tables were read.' }
+    }
+  } else if (request.tools?.length > 0 && !trial.toolSent) {
+    trial.toolSent = true
+    part = chooseTool(request)
+  }
   const response = {
     candidates: [{ index: 0, content: { role: 'model', parts: [part] }, finishReason: 'STOP' }],
     usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3, totalTokenCount: 13 },
@@ -177,6 +197,47 @@ async function runCase(bridge, name, action, sandboxedTools, allowExpected) {
   }
 }
 
+async function checkTableDiscovery(bridge) {
+  const cwd = join(root, 'table-discovery')
+  const fragment = randomUUID().slice(0, 8)
+  const targets = ['Content/' + fragment + '/MissionCatalog.csv', 'Strings/' + fragment + '/Localization/zh-CN.json']
+  const secrets = [randomUUID(), randomUUID()]
+  await mkdir(join(cwd, 'Content', fragment), { recursive: true })
+  await mkdir(join(cwd, 'Strings', fragment, 'Localization'), { recursive: true })
+  await writeFile(join(cwd, targets[0]), 'id,name_key\n' + secrets[0] + ',quest.demo\n')
+  await writeFile(join(cwd, targets[1]), JSON.stringify({ 'quest.demo': secrets[1] }))
+  const owner = { session: { id: 'table-fixture', header: { cwd } } }
+  const index = new WorkspaceFileSearch(cwd, { maxResults: 20, maxEntries: 50000, excludedDirectories: DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES })
+  const serviceFor = (_agent, name) => name === 'workingDirectory' ? { ensure: () => cwd }
+    : { list: (agent, query, signal) => { assert.equal(agent, owner); return index.list(query, signal) } }
+  trial = { action: 'discover', cwd, targets, secrets, found: new Set(), requests: 0, readCount: 0, asked: 0 }
+  let searches = 0
+  const cli = createAntigravityTransport({
+    platform: 'win32', binary: () => binary, open: bridge.openAntigravitySession,
+    access: () => ({ sandboxedTools: true, approvalPolicy: 'never', approve() { trial.asked++; return false } }),
+    tableFiles(request, queries, signal) { searches++; return lookupTableFiles(owner, request, serviceFor, queries, signal) },
+  })
+  let record
+  const ring = new PackyCodeKeyRing({ readRecord: async () => record, modifyRecord: async (_id, update) => (record = await update(record)) })
+  try {
+    await ring.add('loopback-fixture-only', 'local')
+    const keys = createKeyChooser({ ring, groups: { hasReading: () => true, read: async () => {}, covers: () => true, groupsOf: () => ['gemini'] } })
+    const route = createRouteAdapter({ ring, keys, antigravity: cli, resolveWorkingDirectory: () => cwd })
+    const call = await route.prepareCall('packycode', model)
+    const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '请自己找出项目里的任务表和本地化表，检查里面的任务文案。' }] })]
+    const result = new BlockAssembler()
+    for await (const chunk of call.stream({ provider: 'packycode', model, reasoningEffort: effort, sessionId: owner.session.id,
+      messages, maxTokens: 2048, signal: AbortSignal.timeout(45000) })) result.push(chunk)
+    assert.ifError(trial.gatewayError)
+    assert.equal(result.finish?.kind, 'stop', result.finish?.failure?.message)
+    assert.ok(result.blocks().some(b => b.type === 'text' && b.text.includes('Both test tables were read.')))
+    assert.equal(searches, 1)
+    assert.equal(trial.asked, 0)
+    assert.equal(trial.found.size, 2)
+    console.log('AGY_TABLE_DISCOVERY ' + JSON.stringify({ userSuppliedPaths: 0, indexLookups: searches, readFiles: trial.found.size, approvals: trial.asked }))
+  } finally { index.dispose(); await cli.close() }
+}
+
 try {
   await mkdir(join(workspace, 'Localization'), { recursive: true })
   await writeFile(file, 'id,nameKey\nM1001,' + marker + '\n')
@@ -209,6 +270,7 @@ try {
     try { await runCase(bridge, ...args) } catch (error) { failures.push(args[0] + ': ' + error.message) }
   }
   if (failures.length) throw new Error(failures.join('\n'))
+  await checkTableDiscovery(bridge)
 } finally {
   server.closeAllConnections()
   await new Promise(resolve => server.close(resolve))

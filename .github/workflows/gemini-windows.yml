@@ -5,6 +5,8 @@ on:
     paths:
       - 'src/antigravity-*.js'
       - 'src/client-gemini-terminal.jsx'
+      - 'src/gemini-table-files.js'
+      - 'tests/gemini-table-files.test.mjs'
       - 'scripts/gemini-windows-check.mjs'
       - '.github/workflows/gemini-windows.yml'
   workflow_dispatch:
@@ -33,7 +35,7 @@ jobs:
         with:
           node-version: '24'
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: node --test tests/client-gemini-terminal.test.mjs
+      - run: node --test tests/client-gemini-terminal.test.mjs tests/gemini-table-files.test.mjs
       - name: Run native CLI against a loopback gateway
         env:
           AGY_PROBE_ARCH: ${{ matrix.cli }}

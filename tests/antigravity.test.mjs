@@ -23,7 +23,7 @@ const model = 'gemini-4-carbon'
 const key = 'sk-fixture-agy-only'
 const user = (text, kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }] })
 
-async function route(t, { policy, locate = () => binary, groups = ['gemini'], modelId = model, platform } = {}) {
+async function route(t, { policy, locate = () => binary, groups = ['gemini'], modelId = model, platform, tableFiles } = {}) {
   const ring = new PackyCodeKeyRing(fakeCredentials())
   await ring.add('sk-fixture-other', 'other')
   await ring.add(key, 'Gemini key')
@@ -33,7 +33,7 @@ async function route(t, { policy, locate = () => binary, groups = ['gemini'], mo
     covers: (id, model) => id === chosen.id && groups.includes('gemini') && isAntigravityModel(model),
     groupsOf: id => id === chosen.id ? groups : ['codex'],
   } })
-  const antigravity = createAntigravityTransport({ platform, binary: locate, access: () => policy ?? {} })
+  const antigravity = createAntigravityTransport({ platform, tableFiles, binary: locate, access: () => policy ?? {} })
   t.after(() => antigravity.close())
   t.mock.method(globalThis, 'fetch', () => assert.fail('no HTTP fallback for this key'))
   const image = createVisionFixture('red')
@@ -319,4 +319,30 @@ test('Windows offers a session-scoped review preset before the first command on 
   current = 'danger-full-access'
   assert.equal(desktop.offer(agent, serviceFor), false)
   assert.equal(await reviewPolicy.approve({ kind: 'execute', rawInput: { CommandLine: 'dir' } }, new AbortController().signal), true)
+})
+
+
+test('only Windows foreground full-access table requests add indexed paths to the ACP prompt', async t => {
+  let queries = 0
+  const tableFiles = (request, terms) => {
+    assert.equal(request.sessionId, 'dsh-fixture')
+    assert.ok(terms.includes('mission'))
+    queries++
+    return [[{kind: 'file', path: 'Game/QuestData/Mission.tsv'}]]
+  }
+  const question = user('Find the mission table in this project.')
+  for (const [platform, sandboxedTools, plan, included] of [
+    ['win32', true, false, true], ['win32', false, false, false],
+    ['win32', true, true, false], ['darwin', true, false, false],
+  ]) {
+    const { run } = await route(t, { tableFiles, platform, policy: {approve: () => false, sandboxedTools, plan} })
+    const response = await run([question])
+    assert.equal(response.finish.kind, 'stop')
+    const sent = JSON.parse(response.text).text
+    assert.ok(sent.includes('Find the mission table in this project.'))
+    assert.equal(sent.includes('Game/QuestData/Mission.tsv'), included)
+    const title = dshTitleRequest(['Find the mission table in this project.'], {model, sessionId:'dsh-fixture'})
+    assert.ok(!(await run(title.messages, title)).text.includes('Game/QuestData/Mission.tsv'))
+  }
+  assert.equal(queries, 1)
 })

@@ -25,6 +25,7 @@ import { createClaudeAgentBridge } from './claude-agent-tools.js'
 import { antigravityAccess, createAntigravityTransport, createWindowsTerminalReview, revokesAntigravityAccess } from './antigravity-transport.js'
 import { createAntigravityCliManager } from './antigravity-install.js'
 import { ANTIGRAVITY_CLI_CHANNEL, createAntigravityCliRpc } from './antigravity-cli-rpc.js'
+import { lookupTableFiles } from './gemini-table-files.js'
 import { isAntigravityModel } from './antigravity-models.js'
 import { sessionUuid } from './claude-api.js'
 import { isClaudeCliOutdated } from './claude-binary.js'
@@ -302,6 +303,10 @@ function mountPackyCode(ctx, config, profileFiber) {
   })
   const terminalReview = createWindowsTerminalReview()
   const antigravity = createAntigravityTransport({
+    tableFiles(request, queries, signal) {
+      const agent = ctx.get?.('agents')?.currentInitiator?.()
+      return lookupTableFiles(agent, request, serviceFor, queries, signal)
+    },
     access(request) {
       let agent
       try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return {} }
