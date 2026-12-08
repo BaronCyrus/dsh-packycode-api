@@ -10,13 +10,12 @@ import { readReviewSections } from './auto-review.js'
 import { locateAntigravity } from './antigravity-binary.js'
 import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
 import { geminiTableContext } from './gemini-table-files.js'
-import { FORWARDED_SOURCES } from './claude-user-text.js'
+import { conversationInput, promptBlocks, textOf } from './antigravity-input.js'
 import { currentRequest } from './request-context.js'
 import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
 
 const IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 8
-const textOf = blocks => blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
 
 /** The session's effective Full Access preset is the grant for native permission skipping. */
 function sessionToolPolicy(agent, approval, serviceFor) {
@@ -96,68 +95,6 @@ export function antigravityAccess(agent, sessionId, serviceFor, terminalReview) 
       return result === 'allowed-once' && !signal.aborted
     },
   }
-}
-
-/** Use DSH's source identities and pi-ai's prepared image bytes, never DSH's agent instructions or tools. */
-function conversationInput(context, request) {
-  const messages = request?.messages
-  if (!Array.isArray(messages)) throw new Error('Antigravity requires the DSH conversation input.')
-  const users = context.messages.filter(item => item.role === 'user')
-  if (users.length !== messages.filter(item => item.role === 'user').length) throw new Error('Could not match the Antigravity input to its DSH source.')
-  let index = 0
-  const history = []
-  for (const message of messages) {
-    if (message.role === 'assistant') {
-      const text = textOf(message.content)
-      if (text) history.push({ role: 'assistant', text })
-      continue
-    }
-    if (message.role !== 'user') continue
-    const prepared = users[index++].content
-    if (request.purpose !== 'session-title' && !FORWARDED_SOURCES.includes(message.source?.kind)) continue
-    const pictures = Array.isArray(prepared) ? prepared.filter(part => part.type === 'image') : []
-    let picture = 0
-    const blocks = []
-    for (const block of message.content) {
-      if (block.type === 'text' && block.text) blocks.push({ type: 'text', text: block.text })
-      if (block.type === 'image' && !block.offloaded) {
-        const part = pictures[picture++]
-        if (!part) throw new Error('Antigravity could not resolve the attached image.')
-        blocks.push({ type: 'image', data: part.data, mimeType: part.mimeType })
-      }
-    }
-    if (blocks.length) history.push({ role: 'user', id: message.id, blocks })
-  }
-  return history
-}
-
-function quotedHistory(history) {
-  return history.map(item => ({ role: item.role, text: item.text ?? textOf(item.blocks) }))
-}
-
-function promptBlocks(history, previous, purpose) {
-  const last = history.findLastIndex(message => message.role === 'user')
-  if (last < 0) throw new Error('Antigravity has no user message to answer.')
-  if (purpose === 'session-title') return [{
-    type: 'text', text: 'Give this conversation a short title in its own language. Reply with only the title. Conversation data:\n' + JSON.stringify(textOf(history[last].blocks)),
-  }]
-  if (purpose === 'compaction') return [{
-    type: 'text', text: 'Summarize the conversation so it can be continued.\n' + JSON.stringify(quotedHistory(history)),
-  }]
-  if (purpose) throw new Error('Antigravity does not support this DSH background request.')
-  if (last !== history.length - 1) throw new Error('Antigravity needs a new user message after the last assistant response.')
-  const at = previous === undefined ? -1 : history.findIndex(message => message.id === previous)
-  if (at === last) throw new Error('Antigravity has already answered this user message.')
-  if (at !== -1) return history.slice(at + 1).flatMap(message => message.blocks ?? [])
-  // A cold start (also after an idle eviction or a model switch) restores the
-  // visible conversation as quoted history. Earlier requests are never executed as turns.
-  const prior = history.slice(0, history.findLastIndex(item => item.role === 'assistant') + 1)
-  const blocks = prior.length ? [{ type: 'text', text: 'Prior conversation for context:\n' + JSON.stringify(quotedHistory(prior)) }] : []
-  for (const [index, item] of prior.entries()) {
-    const images = item.blocks?.filter(block => block.type === 'image')
-    if (images?.length) blocks.push({ type: 'text', text: `Earlier attachment(s) from message ${index + 1}:` }, ...images)
-  }
-  return [...blocks, ...history.slice(prior.length).flatMap(item => item.blocks)]
 }
 
 /** A conversation-model reviewer gets its own tool-disabled ACP session. */
@@ -292,7 +229,6 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const id = request.purpose ? undefined : request.sessionId
     const userId = history.findLast(item => item.role === 'user')?.id
     if (id && userId && interrupted.get(id) === userId) throw new Error('Antigravity may already have run a tool for this message. Send a new message to continue.')
-    if (!continuation) interrupted.delete(id)
     const policy = request.purpose ? {} : access(request)
     const toolsEnabled = typeof policy.approve === 'function' && typeof request.cwd === 'string' && isAbsolute(request.cwd)
     const sandboxedTools = toolsEnabled && policy.sandboxedTools === true && !policy.plan
@@ -321,11 +257,17 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       // A retry of the original step can race the audited result for this prompt.
       if (incompatible || entry.reviewTurn.review !== review) dispose(entry)
       throw new Error('The Antigravity action is pending or may already have run. Send a new message to continue.')
-    } else if (entry && (incompatible || entry.reviewTurn || !history.some(item => item.id === entry.lastId))) {
+    } else if (incompatible) {
       dispose(entry)
       entry = undefined
     }
-    const blocks = resultOfReview ? undefined : classifier ? reviewBlocks(request) : promptBlocks(history, entry?.lastId, request.purpose)
+    const previous = entry?.reviewTurn ? undefined : entry?.lastId
+    const blocks = resultOfReview ? undefined : classifier ? reviewBlocks(request) : promptBlocks(history, previous, request.purpose)
+    // Only an actionable replacement can displace an otherwise compatible CLI.
+    if (entry && !continuation && (entry.reviewTurn || !history.some(item => item.id === entry.lastId))) {
+      dispose(entry)
+      entry = undefined
+    }
     if (!entry) {
       if (live.size >= MAX_SESSIONS) {
         const idle = [...live].find(candidate => !candidate.busy && !candidate.reviewTurn)
@@ -351,6 +293,7 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       const files = !resultOfReview && platform === 'win32' && sandboxedTools && typeof tableFiles === 'function'
         ? await geminiTableContext(request.messages, (queries, deadline) => tableFiles(request, queries, deadline), signal, apiKey) : undefined
       signal.throwIfAborted()
+      if (id && userId && !continuation) interrupted.delete(id)
       entry.pendingUserId = userId
       if (review) {
         entry.reviewTurn ??= startReviewedTurn({

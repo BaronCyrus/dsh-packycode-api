@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 
 import { locateAntigravity } from '../src/antigravity-binary.js'
 import { isAntigravityModel } from '../src/antigravity-models.js'
@@ -22,6 +22,13 @@ const binary = fileURLToPath(new URL('fixtures/fake-agy.mjs', import.meta.url))
 const model = 'gemini-4-carbon'
 const key = 'sk-fixture-agy-only'
 const user = (text, kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }] })
+const assistant = text => createAssistantMessage({ source: { provider: 'packycode', model }, content: [{ type: 'text', text }] })
+const checkpoint = text => createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'compact-1' }, content: [{ type: 'text', text }] })
+// dsh-goal-round-driver puts the user-authored objective on one JSON-encoded line.
+const goalRound = (objective, round = 1) => createUserMessage({
+  source: { kind: 'goal', goalId: 'goal-1', revision: 1, round },
+  content: [{ type: 'text', text: `<goal_round>\nObjective: ${JSON.stringify(objective)}\nRound: ${round}/5\n\nHost goal bookkeeping.\n</goal_round>` }],
+})
 
 async function route(t, { policy, locate = () => binary, groups = ['gemini'], modelId = model, platform, tableFiles } = {}) {
   const ring = new PackyCodeKeyRing(fakeCredentials())
@@ -86,6 +93,102 @@ test('DSH decides single-use requests; foreign sessions, missing approval and re
   assert.equal(seen[0].rawInput.path, 'inventory.txt')
 })
 
+test('Gemini resumes a goal from a checkpoint and sends each subsequent goal round once', async t => {
+  const { run } = await route(t)
+  const snapshot = checkpoint('The warehouse reference is WH-321.')
+  const objective = 'Finish the "warehouse" task.\nReport the reference.'
+  const first = goalRound(objective)
+  const history = [snapshot, user('Host runtime instructions', 'runtime-context'), first, user('Host notification', 'notice')]
+  const response = await run(history)
+  assert.equal(response.finish.kind, 'stop', response.finish.failure?.message)
+  const cold = JSON.parse(response.text)
+  assert.equal(cold.turns, 1)
+  assert.ok(cold.text.includes(JSON.stringify([{ role: 'summary', text: 'The warehouse reference is WH-321.' }])))
+  assert.ok(cold.text.endsWith(objective))
+  assert.doesNotMatch(cold.text, /Host runtime|Host notification|Host goal bookkeeping/u)
+
+  assert.equal((await run([snapshot])).finish.kind, 'error')
+  const duplicate = await run(history)
+  assert.match(duplicate.finish.failure.message, /already answered/u)
+  const next = await run([...history, assistant('Step one is complete.'), goalRound(objective, 2)])
+  assert.equal(next.finish.kind, 'stop', next.finish.failure?.message)
+  const warm = JSON.parse(next.text)
+  assert.equal(warm.turns, 2)
+  assert.ok(warm.text.endsWith(objective))
+  assert.doesNotMatch(warm.text, /WH-321|Step one is complete|Host goal bookkeeping/u)
+})
+
+test('compaction summarizes selected history even when none of it is an actionable user turn', async t => {
+  const { run } = await route(t, { policy: { approve: () => true, sandboxedTools: true, skipPermissions: true, approvalPolicy: 'never' } })
+  const input = user('Open the inventory')
+  assert.equal((await run([input])).finish.kind, 'stop')
+  // A real DSH compactor appends an unattributed instruction to the selected span.
+  const directive = { role: 'user', content: [{ type: 'text', text: 'Host compaction directive' }] }
+  for (const selected of [[checkpoint('Prior count is 12.')], [assistant('Counted 12 items.')], []]) {
+    const result = await run([...selected, user('Host runtime instructions', 'runtime-context'), directive], { purpose: 'compaction' })
+    assert.equal(result.finish.kind, 'stop', result.finish.failure?.message)
+    const native = JSON.parse(result.text)
+    assert.equal(native.turns, 1)
+    assert.equal(native.skipPermissions, false)
+    assert.match(native.text, /summariz/iu)
+    if (selected.length) assert.ok(native.text.includes(selected[0].content[0].text))
+    assert.doesNotMatch(native.text, /Host compaction directive|Host runtime instructions/u)
+  }
+  const resumed = await run([input, assistant('Opened.'), user('继续')])
+  assert.equal(JSON.parse(resumed.text).turns, 2)
+})
+
+test('a checkpoint is quoted for a fresh user request and cannot start a foreground action by itself', async t => {
+  let launches = 0
+  const { run } = await route(t, { locate: () => { launches++; return binary } })
+  const snapshot = checkpoint('Previously requested action')
+  const notice = user('Host notification', 'notice')
+  const unprompted = await run([snapshot, notice])
+  assert.equal(unprompted.finish.kind, 'error')
+  assert.equal(launches, 0)
+
+  const response = await run([snapshot, notice, user('继续')])
+  assert.equal(response.finish.kind, 'stop', response.finish.failure?.message)
+  const { text } = JSON.parse(response.text)
+  assert.ok(text.includes(JSON.stringify([{ role: 'summary', text: 'Previously requested action' }])))
+  assert.ok(text.endsWith('继续'))
+  assert.doesNotMatch(text, /Host notification/u)
+})
+
+test('a live Gemini session quotes intervening completed work before the next goal', async t => {
+  const { run } = await route(t)
+  const first = user('Read inventory')
+  assert.equal((await run([first])).finish.kind, 'stop')
+  const intervening = [user('Record the count'), assistant('Count recorded.'), checkpoint('There are 12 boxes.')]
+  const goal = goalRound('Report the count')
+  const reply = await run([first, assistant('Native reply already seen'), ...intervening, goal])
+  assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
+  const native = JSON.parse(reply.text)
+  assert.equal(native.turns, 2)
+  assert.ok(native.text.includes(JSON.stringify([
+    { role: 'user', text: 'Record the count' }, { role: 'assistant', text: 'Count recorded.' },
+    { role: 'summary', text: 'There are 12 boxes.' },
+  ])))
+  assert.doesNotMatch(native.text, /Native reply already seen/u)
+  assert.ok(native.text.endsWith('Report the count'))
+})
+
+test('only a sourced goal can start a round and a malformed goal does not block later user input', async t => {
+  let launches = 0
+  const { run } = await route(t, { locate: () => { launches++; return binary } })
+  const goal = goalRound('Report progress')
+  const notice = user(goal.content[0].text, 'notice')
+  const broken = user('<goal_round>\nObjective: invalid JSON\nRound: 1/5', 'goal')
+  assert.equal((await run([notice])).finish.kind, 'error')
+  assert.match((await run([broken])).finish.failure.message, /readable goal/u)
+  assert.equal(launches, 0)
+  const validGoal = await run([goal])
+  assert.equal(validGoal.finish.kind, 'stop', validGoal.finish.failure?.message)
+  assert.ok(JSON.parse(validGoal.text).text.endsWith('Report progress'))
+  const manual = await run([broken, user('继续')])
+  assert.equal(JSON.parse(manual.text).text, '继续')
+})
+
 test('headless calls deny ACP permission requests and redact CLI errors', async t => {
   const { run } = await route(t)
   assert.equal((await run([user('permission')])).text, 'cancelled')
@@ -126,6 +229,8 @@ test('an interrupted approved native action is never replayed on a retry of the 
   const first = await run(input)
   assert.match(first.finish.failure.message, /after starting a tool action/u)
   assert.equal(first.finish.failure.code, 'PI_AI_ERROR')
+  const withoutRequest = await run([checkpoint('Action interrupted'), user('Host notification', 'notice')])
+  assert.equal(withoutRequest.finish.kind, 'error')
   const retry = await run(input)
   assert.match(retry.finish.failure.message, /already have run a tool/u)
   assert.equal((await run([user('new turn')])).finish.kind, 'stop')
@@ -376,6 +481,9 @@ test('only Windows foreground full-access table requests add indexed paths to th
     assert.equal(sent.includes('Game/QuestData/Mission.tsv'), included)
     const title = dshTitleRequest(['Find the mission table in this project.'], {model, sessionId:'dsh-fixture'})
     assert.ok(!(await run(title.messages, title)).text.includes('Game/QuestData/Mission.tsv'))
+    const automatic = await run([question, goalRound('Report progress')])
+    assert.equal(automatic.finish.kind, 'stop', automatic.finish.failure?.message)
+    assert.doesNotMatch(JSON.parse(automatic.text).text, /Game\/QuestData\/Mission\.tsv/u)
   }
   assert.equal(queries, 1)
 })

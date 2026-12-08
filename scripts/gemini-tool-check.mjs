@@ -64,13 +64,18 @@ async function round() {
     if (requestedEffort && !prepared.model.reasoning.efforts.some(level => level.id === requestedEffort)) throw new Error(`Unsupported thinking level for ${model}.`)
     const sessionId = randomUUID()
     const messages = []
+    const ask = async (input, purpose) => {
+      const builder = new BlockAssembler()
+      for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages: input, purpose, reasoningEffort: requestedEffort, maxTokens: 4096, signal: AbortSignal.timeout(120_000) })) builder.push(chunk)
+      if (builder.finish?.kind !== 'stop') throw new Error(builder.finish?.failure?.message ?? 'Incomplete Antigravity turn.')
+      return builder
+    }
+    const answer = builder => builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('').trim()
     const turn = async text => {
       messages.push(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
-      const builder = new BlockAssembler()
-      for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages, reasoningEffort: requestedEffort, maxTokens: 4096, signal: AbortSignal.timeout(120_000) })) builder.push(chunk)
-      if (builder.finish?.kind !== 'stop') throw new Error(builder.finish?.failure?.message ?? 'Incomplete Antigravity turn.')
+      const builder = await ask(messages)
       messages.push(builder.message({ provider: 'packycode', model }))
-      return builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('').trim()
+      return answer(builder)
     }
     const first = await turn('Read inventory.txt in the current workspace using your file-reading tool. Return the warehouse reference.')
     if (!approvedReads || !first.includes(reference)) throw new Error('Approved file read did not return the fixture reference.')
@@ -81,6 +86,23 @@ async function round() {
     const denied = await turn('Create receipt.txt in the current workspace with the warehouse reference using your file-writing tool. If permission is refused, stop and report the refusal.')
     if (!deniedEdits || !denied || await access(receipt).then(() => true, () => false)) throw new Error('The denied edit was not confirmed.')
     console.log(`${model}: approved read, follow-up and denied edit passed.`)
+    phase = 'compaction'
+    const checkpoint = text => createUserMessage({
+      source: { kind: 'compact-checkpoint', compactionId: randomUUID() }, content: [{ type: 'text', text }],
+    })
+    // The selected span has no original user message. DSH's final compaction directive has no source.
+    const summary = answer(await ask([checkpoint('The warehouse reference is ' + reference + '.'),
+      { role: 'user', content: [{ type: 'text', text: 'Summarize the selected conversation.' }] }], 'compaction'))
+    if (!summary.includes(reference)) throw new Error('Compaction lost the reference from the previous checkpoint.')
+    const goal = createUserMessage({
+      source: { kind: 'goal', goalId: randomUUID(), revision: 1, round: 2 },
+      content: [{ type: 'text', text: '<goal_round>\nObjective: "Reply with the warehouse reference recorded in our previous summary."\nRound: 2/5\n\nContinue working toward the objective in this same session.\n</goal_round>' }],
+    })
+    phase = 'goal'
+    if (!answer(await ask([checkpoint(summary), goal])).includes(reference)) throw new Error('The goal round did not recall the compacted reference.')
+    console.log(`${model}: checkpoint-only compaction and goal continuation passed.`)
+  } catch (error) {
+    throw new Error(`${model} ${phase}: ${error.message}`, { cause: error })
   } finally {
     await cli.close()
     await rm(cwd, { recursive: true, force: true })

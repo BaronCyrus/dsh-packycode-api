@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { isAntigravityTurnSource } from './antigravity-input.js'
 import { isOfficialReviewRequest, JEV_LIMITS, jevState, readReviewSections } from './auto-review.js'
 
 export const GEMINI_REVIEW_TOOL = 'antigravity_action'
@@ -18,7 +19,7 @@ export function geminiReviewContinuation(messages) {
     const m = messages[i]
     if (m.role === 'tool') return typeof m.toolCallId === 'string' && m.toolCallId.startsWith(PREFIX) ? { result: m } : undefined
     if (m.role === 'assistant' && m.content?.some(b => b.type === 'tool-call' && b.name === GEMINI_REVIEW_TOOL && b.id?.startsWith(PREFIX))) return {}
-    if (m.role === 'assistant' || (m.role === 'user' && ['user','schedule','session-reference','agent-message'].includes(m.source?.kind))) return
+    if (m.role === 'assistant' || (m.role === 'user' && (isAntigravityTurnSource(m.source?.kind) || m.source?.kind === 'compact-checkpoint'))) return
   }
 }
 

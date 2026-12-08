@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.10
+
+- Gemini can continue a DSH goal after context compaction. Antigravity receives the user's objective and the previous checkpoint as quoted history. Earlier requests with completed replies remain in that history when a session resumes.
+- Background compaction can summarize an earlier checkpoint or an assistant reply even when the selected span contains no original user message. A new goal round has its own request identity and cannot consume an earlier action's approval receipt.
+
 ## 1.6.9
 
 - Selecting Full Access for a foreground Gemini chat with the effective `never` approval policy starts the official Antigravity CLI with `--dangerously-skip-permissions`. Changing the grant starts a fresh CLI. Plan mode, titles and other background requests keep their own permission scope.

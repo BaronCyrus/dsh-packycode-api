@@ -26,7 +26,7 @@ function tableQueries(messages) {
     const message = messages[i]
     if (message.role !== 'user') return
     const source = message.source?.kind
-    if (source === 'schedule' || source === 'agent-message') return
+    if (['schedule', 'agent-message', 'goal', 'compact-checkpoint'].includes(source)) return
     if (source !== 'user') continue
     const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').slice(0, 8192)
     if (!TABLE_REQUEST.test(text) || OPT_OUT.test(text) || !(FIND.test(text) || (INSPECT.test(text) && WORKSPACE.test(text)))) return

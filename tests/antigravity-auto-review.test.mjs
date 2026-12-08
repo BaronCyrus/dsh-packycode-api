@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { reviewFixture } from './fixtures/gemini-auto-review.mjs'
 import { openAntigravitySession } from '../src/antigravity-acp.js'
 import { GEMINI_REVIEW_TOOL } from '../src/antigravity-review.js'
@@ -158,9 +158,29 @@ test('retrying the original request leaves its pending CLI review available for 
   const retry = await fx.modelStep(undefined, { messages: original })
   assert.equal(retry.finish.kind, 'error')
   assert.match(retry.finish.failure.message, /pending or may already have run/)
+  const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'compact-1' }, content: [{ type: 'text', text: 'Earlier work.' }] })
+  assert.equal((await fx.modelStep(undefined, { messages: [checkpoint] })).finish.kind, 'error')
   const resumed = await fx.modelStep(undefined, { messages: audited })
   assert.equal(resumed.finish.kind, 'stop', resumed.finish.failure?.message)
   assert.equal(text(resumed), 'once')
+  assert.equal(fx.seen.reviews.length, 1)
+})
+
+test('a new goal round after a review receipt starts its own prompt', async t => {
+  const fx = await reviewFixture({ cwd: process.cwd(), binary, decide: () => allow })
+  t.after(() => fx.close())
+  fx.start('permission')
+  const { call } = await fx.modelStep()
+  assert.equal((await fx.runTool(call)).isError, false)
+  const goal = createUserMessage({
+    source: { kind: 'goal', goalId: 'reviewed-goal', revision: 1, round: 2 },
+    content: [{ type: 'text', text: '<goal_round>\nObjective: "Report progress"\nRound: 2/5\n\nFinish this round.\n</goal_round>' }],
+  })
+  const response = await fx.modelStep(undefined, { messages: [...fx.messages, goal] })
+  assert.equal(response.finish.kind, 'stop', response.finish.failure?.message)
+  const native = JSON.parse(text(response))
+  assert.ok(native.text.endsWith('Report progress'))
+  assert.ok(native.text.includes(JSON.stringify({ role: 'user', text: 'permission' })), 'earlier input is quoted as history')
   assert.equal(fx.seen.reviews.length, 1)
 })
 
