@@ -51,6 +51,7 @@ export function createWindowsTerminalReview({ platform = process.platform, kerne
     record(session, call, policy) {
       if (windows && policy.sandboxedTools && policy.approvalPolicy === 'never' && terminalCommand(call)) refused.add(session)
     },
+    clear(session) { refused.delete(session) },
     offer(agent, serviceFor) {
       if (!windows || !agent?.session || (!knownLimited && !refused.has(agent.session))) return false
       try {
@@ -166,7 +167,7 @@ function outputEvents(stream, model, apiKey) {
     content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost }, stopReason: 'stop',
   }
   const redact = createDeltaRedactor([apiKey])
-  let type, field, block, denialMessage, ranTool = false
+  let type, field, block, denialMessage, windowsTerminalDenied = false, ranTool = false
   const emitDelta = delta => {
     if (!delta) return
     block[field] += delta
@@ -195,9 +196,11 @@ function outputEvents(stream, model, apiKey) {
     toolStarted() { ranTool = true },
     denied(approvalPolicy, windowsTerminal) {
       if (windowsTerminal) {
+        windowsTerminalDenied = true
         denialMessage = 'Antigravity 在 Windows 上执行这条终端命令需要审批。当前会话的 never 策略已拒绝。请切换到允许询问的权限预设，然后重新发送请求并确认命令。DSH 默认配置可输入 `/permission workspace-write`。 / Windows terminal approval was rejected by this session’s never policy. Switch to a preset that asks, then resend and review the command.'
         return
       }
+      if (windowsTerminalDenied) return
       denialMessage = approvalPolicy === 'never'
         ? '此操作需要额外审批，当前会话的审批策略为 never。可切换到允许询问的权限预设后重试。 / The session’s never policy rejected a required approval.'
         : 'Antigravity 的工具请求未获批准。 / The Antigravity tool request was declined.'
@@ -208,10 +211,14 @@ function outputEvents(stream, model, apiKey) {
       if (update?.sessionUpdate === 'tool_call' && update.title) write('thinking', '\nAntigravity · ' + update.title + '\n')
     },
     done(result) {
-      if (denialMessage && !message.content.some(part => part.type === 'text' && part.text.trim())) {
-        write('text', denialMessage)
-      }
       finishBlock()
+      if (denialMessage) {
+        const hasText = message.content.some(part => part.type === 'text' && part.text.trim())
+        if (!hasText || windowsTerminalDenied) {
+          write('text', (hasText ? '\n\n' : '') + denialMessage)
+          finishBlock()
+        }
+      }
       const reason = result?.stopReason
       if (!['end_turn', 'max_tokens', 'max_turn_requests'].includes(reason)) throw new Error('Antigravity stopped: ' + (reason ?? 'unknown reason'))
       const u = result.usage

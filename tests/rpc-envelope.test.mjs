@@ -112,3 +112,14 @@ test('the auto review endpoints pass only their own fields, and a refusal is a v
   const bare = connectionFailure(await createPackyCodeRpc({})('auto-review/status', {}))
   assert.equal(bare.message, 'PackyCode auto review is unavailable in this runtime')
 })
+
+test('Gemini terminal review exposes only the host recommendation for the requested Gemini chat', async () => {
+  const seen = []
+  const rpc = createPackyCodeRpc({ geminiTerminalReview(id, model) { seen.push([id, model]); return id === 'active' } })
+  const ask = payload => rpc('gemini/terminal-review', payload)
+  assert.deepEqual((await ask({ sessionId: 'active', model: 'gemini-4-neon' })).value, { available: true })
+  assert.deepEqual((await ask({ sessionId: 'other', model: 'gemini-4-carbon' })).value, { available: false })
+  assert.deepEqual((await ask({ sessionId: 'active', model: 'gpt-6.2-sol' })).value, { available: false })
+  assert.deepEqual((await ask({ model: 'gemini-4-neon' })).value, { available: false })
+  assert.deepEqual(seen, [['active', 'gemini-4-neon'], ['other', 'gemini-4-carbon']])
+})

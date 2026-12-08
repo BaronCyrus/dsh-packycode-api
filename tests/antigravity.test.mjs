@@ -299,7 +299,7 @@ test('Windows offers a session-scoped review preset before the first command on 
   assert.match((await run([first])).text, /never policy/u)
   assert.equal(desktop.offer(agent, serviceFor), false, 'a denied file read is a different operation')
   const blocked = await run([first, user('Windows terminal request')])
-  assert.match(blocked.text, /Windows.*\/permission workspace-write/su)
+  assert.match(blocked.text, /^Inspecting the project\.\s+Antigravity.*Windows.*\/permission workspace-write/su)
   assert.equal(desktop.offer(agent, serviceFor), true)
   assert.equal(desktop.offer(other, serviceFor), false)
   target = { sandbox: 'danger-full-access', approval: 'ask' }
@@ -315,5 +315,8 @@ test('Windows offers a session-scoped review preset before the first command on 
   outcome = 'allowed-once'
   const reviewPolicy = antigravityAccess(agent, agent.session.id, serviceFor, desktop)
   assert.equal(reviewPolicy.sandboxedTools, false)
+  desktop.clear(agent.session)
+  current = 'danger-full-access'
+  assert.equal(desktop.offer(agent, serviceFor), false)
   assert.equal(await reviewPolicy.approve({ kind: 'execute', rawInput: { CommandLine: 'dir' } }, new AbortController().signal), true)
 })

@@ -82,6 +82,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (['permission', 'permission-error', 'cross-session', 'list fixture files', 'Windows terminal request'].includes(text)) {
       waiting = id
       failAfterApproval = text === 'permission-error'
+      if (text === 'Windows terminal request') update('agent_message_chunk', 'Inspecting the project.')
       send({ id: 'ask', method: 'session/request_permission', params: {
         sessionId: text === 'cross-session' ? 'foreign' : sessionId,
         options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }],

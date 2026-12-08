@@ -33,6 +33,7 @@ jobs:
         with:
           node-version: '24'
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node --test tests/client-gemini-terminal.test.mjs
       - name: Run native CLI against a loopback gateway
         env:
           AGY_PROBE_ARCH: ${{ matrix.cli }}

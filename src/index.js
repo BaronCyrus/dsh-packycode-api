@@ -355,6 +355,7 @@ function mountPackyCode(ctx, config, profileFiber) {
    */
   ctx.on?.('session/event', (session, event) => {
     if (revokesAntigravityAccess(event)) {
+      terminalReview.clear(session)
       void antigravity.permissionsChanged(session.id)
       return
     }
