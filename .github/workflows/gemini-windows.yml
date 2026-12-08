@@ -8,6 +8,9 @@ on:
       - 'src/gemini-table-files.js'
       - 'tests/gemini-table-files.test.mjs'
       - 'scripts/gemini-windows-check.mjs'
+      - 'src/auto-review-controller.js'
+      - 'tests/fixtures/gemini-auto-review.mjs'
+      - 'tests/fixtures/gemini-session-recall.mjs'
       - '.github/workflows/gemini-windows.yml'
   workflow_dispatch:
 permissions:

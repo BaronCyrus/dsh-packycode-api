@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.7
+
+- Opted-in Gemini sessions can use DSH’s official Auto review for individual Antigravity ACP permission requests, including a terminal command while continuing a referenced session on Windows. The review tool is scoped to the initiating agent and is never sent to the native CLI as a tool.
+- DSH reviews the exact pending native action and working directory. The CLI resumes the same prompt only after its matching audited tool step. A failed review, a cancelled turn or a stale permission cannot authorize execution. Incomplete and redacted actions retain the ordinary DSH approval path.
+- Gemini can act as its own configured reviewer in an isolated, tool-disabled session. Jev and DeepSeek Flash continue to use the reviewer selected in PackyCode settings.
+
 ## 1.6.6
 
 - Windows Gemini chats using Full Access now find project tables from a direct user request. The plugin queries the active workspace’s DSH file-reference index and gives the CLI up to 32 candidate relative paths. Users can ask for mission and localization tables without supplying paths or file mentions.

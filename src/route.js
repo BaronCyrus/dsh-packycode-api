@@ -8,6 +8,7 @@ import { createUserMessage, LlmError, QUOTA_EXCEEDED_CODE, resolveRetryPolicy } 
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 
 import { isOfficialReviewRequest } from './auto-review.js'
+import { GEMINI_REVIEW_TOOL } from './antigravity-review.js'
 import { ANTIGRAVITY_MODELS, GEMINI_TITLE, isAntigravityModel } from './antigravity-models.js'
 import { isClaudeModel } from './claude-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
@@ -241,10 +242,12 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     const checkpoint = isClaudeModel(options.model) && Array.isArray(options.messages)
       ? options.messages.findLast(message => message?.role === 'user' && message.source?.kind === 'compact-checkpoint')?.source.compactionId
       : undefined
+    const officialGeminiReview = gemini && (!options.purpose || options.purpose === 'auto-review') && isOfficialReviewRequest(options)
     const context = {
       model: options.model,
-      ...(gemini ? { messages: options.messages } : {}),
+      ...(gemini ? { messages: options.messages, reviewTool: Array.isArray(options.tools) && options.tools.some(tool => tool?.name === GEMINI_REVIEW_TOOL) } : {}),
       ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+      ...(officialGeminiReview ? { purpose: 'auto-review', reviewSystem: options.system } : {}),
       ...(options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(typeof checkpoint === 'string' ? { checkpoint } : {}),

@@ -16,11 +16,11 @@ const externalActions = ['read_url(*)', 'execute_url(*)', 'mcp(*)', 'unsandboxed
 const cancelled = () => ({ outcome: { outcome: 'cancelled' } })
 
 /** Only a DSH decision on this request can select a single-use permission. */
-async function permission(params, turn) {
+async function permission(params, turn, redacted) {
   if (!turn?.approve || !Array.isArray(params.options) || !params.toolCall) return cancelled()
   const allow = params.options.find(option => option.kind === 'allow_once')
   if (!allow || typeof allow.optionId !== 'string') return cancelled()
-  const allowed = await turn.approve(params.toolCall, turn.signal)
+  const allowed = await turn.approve(params.toolCall, turn.signal, redacted)
   if (turn.signal.aborted) return cancelled()
   turn.permissionDecision?.(allowed === true, params.toolCall)
   const choice = allowed === true ? allow : params.options.find(option => option.kind === 'reject_once')
@@ -120,7 +120,11 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
         } else {
           const turn = sameSession && toolsEnabled ? active : undefined
           // Sanitize the complete projection before it enters DSH's approval UI.
-          void Promise.resolve().then(() => permission(JSON.parse(redactSecrets(JSON.stringify(params), [apiKey])), turn))
+          void Promise.resolve().then(() => {
+            const serialized = JSON.stringify(params)
+            const safe = redactSecrets(serialized, [apiKey])
+            return permission(JSON.parse(safe), turn, safe !== serialized)
+          })
             .catch(cancelled).then(result => send({ id: message.id, result: turn === active ? result : cancelled() }))
         }
       } else if (sameSession && message.method === 'session/update') active?.update(params.update)

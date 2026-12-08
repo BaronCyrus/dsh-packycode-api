@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { reviewFixture } from './fixtures/gemini-auto-review.mjs'
+import { GEMINI_REVIEW_TOOL } from '../src/antigravity-review.js'
+import { answerChunks } from '../src/auto-review.js'
+import { officialRequest2022 } from './fixtures/official-auto-review.mjs'
+
+const binary = fileURLToPath(new URL('./fixtures/fake-agy.mjs', import.meta.url))
+const allow = { risk: 'low', decision: 'allow' }
+const deny = { risk: 'high', decision: 'deny', reason: 'Needs the user to decide.' }
+const text = step => step.blocks.filter(b => b.type === 'text').map(b => b.text).join('')
+for (const scenario of [
+  { name:'allow', decision:allow, manual:'rejected', asks:0, ran:true },
+  { name:'deny then reject', decision:deny, manual:'rejected', asks:1, ran:false },
+  { name:'deny then user allows once', decision:deny, manual:'allowed-once', asks:1, ran:true },
+  { name:'reviewer unavailable', error:true, asks:0, ran:false },
+]) test('Gemini native Auto review: '+scenario.name, async t => {
+  const fx=await reviewFixture({cwd:process.cwd(),binary,decide(){if(scenario.error)throw Error('reviewer unavailable');return scenario.decision},manual:()=>scenario.manual})
+  t.after(()=>fx.close())
+  fx.start('Windows terminal request')
+  const first=await fx.modelStep()
+  assert.equal(first.finish.kind,'tool-calls',JSON.stringify(first.finish))
+  assert.equal(first.call.name,GEMINI_REVIEW_TOOL)
+  const args=JSON.parse(first.call.arguments)
+  assert.equal(args.nativeCall.rawInput.CommandLine,'ls -la')
+  const result=await fx.runTool(first.call)
+  assert.equal(result.isError,!scenario.ran,JSON.stringify(result.content))
+  assert.equal(fx.seen.manual,scenario.asks)
+  assert.equal(fx.seen.reviews.length,1)
+  const final=await fx.modelStep()
+  assert.equal(final.finish.kind,'stop',JSON.stringify(final.finish))
+  if(scenario.ran)assert.match(text(final),/once/)
+  else assert.match(text(final),/declined/)
+  fx.end()
+})
+
+test('a missing official gate, missed review stream or unverified receipt cannot grant native permission', async t => {
+  for (const options of [{installGate:false}, {observe:false}]) {
+    const fx=await reviewFixture({cwd:process.cwd(),binary,decide:()=>allow,...options})
+    t.after(()=>fx.close());fx.start('permission')
+    const {call}=await fx.modelStep()
+    const error=await fx.runTool(call)
+    assert.equal(error.isError,true)
+    assert.match(error.content[0].text,/did not verify/)
+    assert.match(text(await fx.modelStep()),/declined/)
+  }
+  const fx=await reviewFixture({cwd:process.cwd(),binary,decide:()=>allow})
+  t.after(()=>fx.close());fx.start('permission')
+  const {call}=await fx.modelStep()
+  assert.equal((await fx.runTool(call)).isError,false)
+  const msg=fx.messages.at(-1)
+  fx.messages[fx.messages.length-1]={...msg,content:[{type:'text',text:'different receipt'}]}
+  assert.match(text(await fx.modelStep()),/declined/)
+})
+
+test('each ACP request takes its own DSH step and neither replay nor a foreign tool invocation can reuse a grant',async t=>{
+  const fx=await reviewFixture({cwd:process.cwd(),binary,decide:()=>allow})
+  t.after(()=>fx.close());fx.start('two-permissions')
+  const a=(await fx.modelStep()).call, args=JSON.parse(a.arguments), tool=fx.runtime.get(GEMINI_REVIEW_TOOL,fx.agent)
+  const exec={callId:a.id,rootCallId:a.id,agent:fx.agent,signal:new AbortController().signal}
+  await assert.rejects(tool.execute({...args,workspace:'foreign'},exec),/no longer pending/)
+  await assert.rejects(tool.execute(args,{...exec,agent:{session:fx.session}}),/no longer pending/)
+  assert.equal((await fx.runTool(a)).isError,false)
+  await assert.rejects(tool.execute(args,exec),/no longer pending/)
+  const b=(await fx.modelStep()).call
+  assert.notEqual(a.id,b.id)
+  assert.equal((await fx.runTool(b)).isError,false)
+  const replay=structuredClone(fx.messages)
+  assert.equal(text(await fx.modelStep()),'once')
+  assert.equal(fx.seen.reviews.length,2);assert.equal(fx.seen.manual,0)
+  const stale=await fx.modelStep(undefined,{messages:replay})
+  assert.equal(stale.finish.kind,'error')
+  assert.match(stale.finish.failure.message,/no matching live review|already have run/)
+})
+
+test('closing the turn while the reviewer waits discards its late allow and all pending capabilities',async t=>{
+  const entered=Promise.withResolvers(),decision=Promise.withResolvers()
+  const fx=await reviewFixture({cwd:process.cwd(),binary,decide:()=>{entered.resolve();return decision.promise}})
+  t.after(()=>fx.close());fx.start('permission')
+  const {call}=await fx.modelStep()
+  const pending=fx.runTool(call)
+  await entered.promise
+  fx.end()
+  decision.resolve(allow)
+  assert.equal((await pending).isError,true)
+  const late=await fx.modelStep()
+  assert.equal(late.finish.kind,'error')
+})
+
+test('unoffered tools, incomplete operations and redacted inputs take the normal DSH approval path',async t=>{
+  for(const [prompt,options] of [['permission',{tools:[]}],['redacted-permission',{}],['incomplete-permission',{}]]) {
+    const fx=await reviewFixture({cwd:process.cwd(),binary,decide:()=>allow,manual:()=> 'rejected'})
+    t.after(()=>fx.close());fx.start(prompt)
+    const result=await fx.modelStep(undefined,options)
+    assert.equal(result.finish.kind,'stop')
+    assert.equal(fx.seen.manual,1);assert.equal(fx.seen.reviews.length,0)
+    assert.equal(JSON.stringify(fx.session.snapshotEvents()).includes('sk-fixture-agy-only'),false)
+  }
+})
+
+test('an interrupted reviewed action is not repeated and a permission change invalidates an outstanding native grant',async t=>{
+  const fx=await reviewFixture({cwd:process.cwd(),binary,decide:()=>allow})
+  t.after(()=>fx.close());fx.start('permission-error')
+  const {call}=await fx.modelStep()
+  assert.equal((await fx.runTool(call)).isError,false)
+  assert.match((await fx.modelStep()).finish.failure.message,/after starting a tool/)
+  const other=await reviewFixture({cwd:process.cwd(),binary,decide:()=>allow})
+  t.after(()=>other.close());other.start('permission')
+  const first=(await other.modelStep()).call
+  assert.equal((await other.runTool(first)).isError,false)
+  other.setPreset('workspace-write')
+  assert.equal((await other.modelStep()).finish.kind,'error')
+})
+
+test('choosing the conversation model classifies in a separate tool-disabled Gemini session while chat is suspended', async t => {
+  const fx=await reviewFixture({cwd:process.cwd(),binary,reviewerModel:'session'})
+  t.after(()=>fx.close());fx.start('Windows terminal request')
+  const {call}=await fx.modelStep()
+  const result=await fx.runTool(call)
+  assert.equal(result.isError,false,JSON.stringify(result.content))
+  assert.equal(fx.seen.reviews.length,1)
+  assert.equal(fx.seen.manual,0)
+  assert.equal(text(await fx.modelStep()),'once')
+})
+
+
+test('a copied reviewer prompt outside the DSH execution gate cannot attest an otherwise genuine ticket', async t => {
+  const fx = await reviewFixture({ cwd: process.cwd(), binary, installGate: false })
+  t.after(() => fx.close())
+  fx.start('permission')
+  const { call } = await fx.modelStep()
+  const forged = officialRequest2022({
+    cwd: process.cwd(),
+    history: [
+      { kind: 'tool-schema', mode: 'native', ...fx.schema()[0] },
+      { kind: 'tool-call', mode: 'native', name: call.name, arguments: call.arguments },
+    ],
+  }, { sessionId: fx.session.id })
+  const source = answerChunks(JSON.stringify(allow))
+  assert.equal(fx.bridge.observe(forged, source), source)
+  assert.equal((await fx.runTool(call)).isError, true)
+  assert.match(text(await fx.modelStep()), /declined/)
+})
+
+test('Jev authorizes a single bounded action and an oversized or clipped input cannot enter automatic review', async t => {
+  const fx = await reviewFixture({ cwd: process.cwd(), binary, reviewerModel: 'jev-1.14.0', decide: () => allow })
+  t.after(() => fx.close())
+  const scope = fx.bridge.forAgent(fx.agent)
+  const call = { toolCallId: 'limit', title: 'Test command', kind: 'execute', rawInput: { CommandLine: 'x'.repeat(9000) } }
+  assert.equal(scope.stage(call, process.cwd(), new AbortController().signal), undefined)
+  fx.start('permission')
+  const { call: actual } = await fx.modelStep()
+  assert.equal((await fx.runTool(actual)).isError, false)
+  assert.equal(text(await fx.modelStep()), 'once')
+  assert.equal(fx.seen.reviews.length, 1)
+  assert.equal(fx.seen.manual, 0)
+})
+
+test('a separate DSH tool guard still wins after an allowing review', async t => {
+  const fx = await reviewFixture({ cwd: process.cwd(), binary, decide: () => allow })
+  t.after(() => fx.close())
+  fx.ctx.on('tools/pre-execute', (exec, next) => exec.name === GEMINI_REVIEW_TOOL ? { kind: 'deny', reason: 'Independent guard' } : next())
+  fx.start('permission')
+  const { call } = await fx.modelStep()
+  assert.equal((await fx.runTool(call)).isError, true)
+  assert.match(text(await fx.modelStep()), /declined/)
+  assert.equal(fx.seen.reviews.length, 1)
+})

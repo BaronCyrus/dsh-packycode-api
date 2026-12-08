@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { arch, homedir, platform, release, tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
@@ -18,6 +18,9 @@ import { lookupTableFiles } from '../src/gemini-table-files.js'
 import { createRouteAdapter } from '../src/route.js'
 import { PackyCodeKeyRing } from '../src/key-ring.js'
 import { createKeyChooser } from '../src/key-chooser.js'
+import { reviewFixture } from '../tests/fixtures/gemini-auto-review.mjs'
+import { continuedWorkspaceRequest } from '../tests/fixtures/gemini-session-recall.mjs'
+import { GEMINI_REVIEW_TOOL } from '../src/antigravity-review.js'
 import { antigravityAccess, createAntigravityTransport, createWindowsTerminalReview } from '../src/antigravity-transport.js'
 
 const toolsRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-tools'))
@@ -75,6 +78,10 @@ selectPreset(selected)
 // Only the fixed call below is ever returned to the agent. No API credentials are needed.
 function chooseTool(request) {
   const tools = (request.tools ?? []).flatMap(tool => tool.functionDeclarations ?? tool.function_declarations ?? [])
+  if (trial.action === 'cancel-write') {
+    assert.ok(tools.some(tool => tool.name === 'write_file'))
+    return { functionCall: { name: 'write_file', args: { Path: trial.path, Content: 'cancel fixture' } } }
+  }
   const candidates = trial.action === 'read' ? ['view_file', 'read_file'] : ['run_command']
   const tool = tools.find(entry => candidates.includes(entry.name))
   assert.ok(tool, 'Native tool missing. Available names: ' + tools.map(item => item.name).join(','))
@@ -238,6 +245,70 @@ async function checkTableDiscovery(bridge) {
   } finally { index.dispose(); await cli.close() }
 }
 
+async function checkAutoReview(bridge) {
+  for (const [label, decision, human, expectedRun] of [
+    ['automatic', {risk:'low',decision:'allow'}, 'rejected', true],
+    ['human-rejects', {risk:'high',decision:'deny',reason:'Fixture requires confirmation.'}, 'rejected', false],
+    ['human-allows-once', {risk:'high',decision:'deny',reason:'Fixture requires confirmation.'}, 'allowed-once', true],
+  ]) {
+    trial = { name: 'full-workspace-shell', action: 'shell', requests: 0, markerRead: false }
+    const host = await reviewFixture({
+      cwd: workspace, binary, open: bridge.openAntigravitySession, key: 'loopback-fixture-only',
+      decide(action) {
+        assert.equal(action.name, GEMINI_REVIEW_TOOL)
+        assert.equal(action.arguments.workspace, workspace)
+        assert.equal(action.arguments.nativeCall.rawInput.CommandLine, pipeline)
+        return decision
+      },
+      manual: () => human,
+    })
+    try {
+      const {text, recall} = await continuedWorkspaceRequest(workspace, host.session.id)
+      host.start(text, recall)
+      const first = await host.modelStep(AbortSignal.timeout(45000))
+      assert.equal(first.finish.kind, 'tool-calls', first.finish.failure?.message)
+      assert.equal(first.call.name, GEMINI_REVIEW_TOOL)
+      const result = await host.runTool(first.call)
+      assert.equal(result.isError, !expectedRun)
+      assert.equal(trial.markerRead, false, 'approval alone must not execute the suspended action')
+      const response = await host.modelStep(AbortSignal.timeout(45000))
+      assert.equal(response.finish.kind, 'stop', response.finish.failure?.message)
+      assert.ifError(trial.gatewayError)
+      assert.equal(trial.markerRead, expectedRun)
+      assert.equal(host.seen.reviews.length, 1)
+      assert.equal(host.seen.manual, decision.decision === 'allow' ? 0 : 1)
+      host.end()
+      console.log('AGY_AUTO_REVIEW ' + JSON.stringify({label,continuedReference:true,officialReviews:host.seen.reviews.length,
+        humanPrompts:host.seen.manual,nativeRead:trial.markerRead}))
+    } finally { await host.close() }
+  }
+}
+
+async function checkCancelledReview(bridge) {
+  const path = join(workspace, 'cancelled-review.txt')
+  trial = { name: 'cancelled', action: 'cancel-write', path, requests: 0, markerRead: false }
+  const reviewing = Promise.withResolvers()
+  const verdict = Promise.withResolvers()
+  const host = await reviewFixture({
+    cwd: workspace, binary, open: bridge.openAntigravitySession, key: 'loopback-fixture-only',
+    decide() { reviewing.resolve(); return verdict.promise },
+  })
+  try {
+    host.start('Create the named cancellation fixture.')
+    const first = await host.modelStep(AbortSignal.timeout(45000))
+    assert.equal(first.call?.name, GEMINI_REVIEW_TOOL)
+    const abort = new AbortController()
+    const executing = host.runTool(first.call, abort.signal)
+    await reviewing.promise
+    abort.abort()
+    host.end()
+    verdict.resolve({risk:'low', decision:'allow'})
+    assert.equal((await executing).isError, true)
+  } finally { verdict.resolve({risk:'low', decision:'allow'}); await host.close() }
+  await assert.rejects(access(path), {code:'ENOENT'})
+  console.log('AGY_AUTO_REVIEW ' + JSON.stringify({label:'cancelled-late-allow',humanPrompts:host.seen.manual,nativeWrite:false}))
+}
+
 try {
   await mkdir(join(workspace, 'Localization'), { recursive: true })
   await writeFile(file, 'id,nameKey\nM1001,' + marker + '\n')
@@ -271,6 +342,8 @@ try {
   }
   if (failures.length) throw new Error(failures.join('\n'))
   await checkTableDiscovery(bridge)
+  await checkAutoReview(bridge)
+  await checkCancelledReview(bridge)
 } finally {
   server.closeAllConnections()
   await new Promise(resolve => server.close(resolve))

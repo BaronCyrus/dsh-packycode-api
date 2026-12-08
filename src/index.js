@@ -22,6 +22,7 @@ import { AUTO_REVIEW_MODELS, createJevReviewer, DEFAULT_AUTO_REVIEW_MODEL, RETIR
 import { createAutoReviewController } from './auto-review-controller.js'
 import { createBalanceReader } from './balance.js'
 import { createClaudeAgentBridge } from './claude-agent-tools.js'
+import { createAntigravityReviewBridge } from './antigravity-review.js'
 import { antigravityAccess, createAntigravityTransport, createWindowsTerminalReview, revokesAntigravityAccess } from './antigravity-transport.js'
 import { createAntigravityCliManager } from './antigravity-install.js'
 import { ANTIGRAVITY_CLI_CHANNEL, createAntigravityCliRpc } from './antigravity-cli-rpc.js'
@@ -301,6 +302,8 @@ function mountPackyCode(ctx, config, profileFiber) {
     }),
     logger: ctx.logger,
   })
+  const geminiReview = createAntigravityReviewBridge({ serviceFor })
+  ctx.effect(() => () => geminiReview.close(), 'packycode-api: Gemini Auto review tools')
   const terminalReview = createWindowsTerminalReview()
   const antigravity = createAntigravityTransport({
     tableFiles(request, queries, signal) {
@@ -310,7 +313,9 @@ function mountPackyCode(ctx, config, profileFiber) {
     access(request) {
       let agent
       try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return {} }
-      return antigravityAccess(agent, request.sessionId, serviceFor, terminalReview)
+      const policy = antigravityAccess(agent, request.sessionId, serviceFor, terminalReview)
+      const review = policy.approve && geminiReview.forAgent(agent)
+      return review ? { ...policy, review } : policy
     },
   })
   ctx.effect(() => () => antigravity.close(), 'packycode-api: Antigravity CLI processes')
@@ -346,7 +351,7 @@ function mountPackyCode(ctx, config, profileFiber) {
   const claudeTransportOf = keyId => claudeTransportFor({ groups: keyId === undefined ? undefined : groups.groupsOf(keyId) })
   /** Sessions whose running turn is Claude Code's; it may be waiting for DSH's tool results. */
   const cliTurns = new WeakSet()
-  ctx.on?.('session/disposed', session => { runningTurns.delete(session.id); antigravity.closeSession(session.id) })
+  ctx.on?.('session/disposed', session => { runningTurns.delete(session.id); geminiReview.detach(session.id); antigravity.closeSession(session.id) })
   /** Read the active key's groups in the background, for the routes still to come. */
   const readGroupsSoon = () => { void keys.active().then(key => (key === undefined ? undefined : keys.awaitGroups?.(key.id))).catch(() => undefined) }
   // A session that opens reads them before its first turn needs them.
@@ -359,6 +364,7 @@ function mountPackyCode(ctx, config, profileFiber) {
    * stays there to its end, even if a group reading arrives during it.
    */
   ctx.on?.('session/event', (session, event) => {
+    if (['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode', 'turn/end'].includes(event?.type)) void antigravity.endReviewTurn(session.id)
     if (revokesAntigravityAccess(event)) {
       terminalReview.clear(session)
       void antigravity.permissionsChanged(session.id)
@@ -370,7 +376,11 @@ function mountPackyCode(ctx, config, profileFiber) {
     try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return }
     if (agent === undefined || agent.session !== session) return
     const next = nextModelOf(agent)
-    if (next.provider !== PROVIDER || !isAntigravityModel(next.model)) void antigravity.closeSession(session.id)
+    if (next.provider === PROVIDER && isAntigravityModel(next.model)) geminiReview.attach(agent)
+    else {
+      geminiReview.detach(session.id)
+      void antigravity.closeSession(session.id)
+    }
     if (next.provider === PROVIDER) runningTurns.set(session.id, { model: next.model })
     else runningTurns.delete(session.id)
     const route = next.provider === PROVIDER && isClaudeModel(next.model) ? claudeTransportOf(keys.idFor(next.model)) : undefined
@@ -490,6 +500,7 @@ function mountPackyCode(ctx, config, profileFiber) {
    * plugin's keys. The official plugin keeps the menu entry and the outcomes.
    */
   const autoReview = createAutoReviewController({
+    observe: geminiReview.observe,
     jev: createJevReviewer({ ring, hosts, covers: keys.covers, onKeyFailure: keys.onKeyFailure }),
     stream: options => ctx.llm.stream(options),
     readPreference: () => source() ?? {},

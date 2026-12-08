@@ -39,6 +39,7 @@ const ids = neon ? levels.map(level => model + '-' + level) : [selected]
 assert.deepEqual(config.models.list.map(entry => entry.modelId), ids)
 const configOptions = () => neon ? [{ id: 'thought_level', currentValue: effort, options: levels.map(value => ({ value })) }] : []
 const sessionId = 'fixture-session'
+let twice = false
 let turns = 0, waiting, failAfterApproval = false, holdEffort = false, mode = 'default'
 const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
 const result = (id, data) => send({ id, result: data })
@@ -64,7 +65,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     turns++
     const text = params.prompt.filter(block => block.type === 'text').map(b => b.text).join('\n')
     holdEffort = text === 'hold current fixture effort'
-    if (['list fixture files', 'sandboxed failure', 'sandboxed wait'].includes(text) && settings.toolPermission === 'proceed-in-sandbox' && !settings.permissions.ask.includes('command(*)')) {
+    if (text.startsWith('REVIEW_POLICY\n')) {
+      assert.equal(turns, 1)
+      assert.equal(settings.toolPermission, 'strict')
+      assert.ok(settings.permissions.deny.includes('command(*)'))
+      assert.ok(text.includes('antigravity_action'))
+      update('agent_message_chunk', '{"risk":"low","decision":"allow"}')
+      done(id)
+    } else if (['list fixture files', 'sandboxed failure', 'sandboxed wait'].includes(text) && settings.toolPermission === 'proceed-in-sandbox' && !settings.permissions.ask.includes('command(*)')) {
       assert.equal(mode, 'accept-edits')
       send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'ls', kind: 'execute', title: 'ls', status: 'in_progress' } } })
       if (text === 'sandboxed failure') {
@@ -79,14 +87,17 @@ for await (const line of createInterface({ input: process.stdin })) {
         update('agent_message_chunk', 'inventory.txt')
         done(id)
       }
-    } else if (['permission', 'permission-error', 'cross-session', 'list fixture files', 'Windows terminal request'].includes(text)) {
+    } else if (['permission', 'permission-error', 'cross-session', 'list fixture files', 'Windows terminal request', 'two-permissions', 'redacted-permission', 'incomplete-permission'].includes(text)) {
       waiting = id
       failAfterApproval = text === 'permission-error'
+      twice = text === 'two-permissions'
       if (text === 'Windows terminal request') update('agent_message_chunk', 'Inspecting the project.')
       send({ id: 'ask', method: 'session/request_permission', params: {
         sessionId: text === 'cross-session' ? 'foreign' : sessionId,
         options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }],
-        toolCall: ['list fixture files', 'Windows terminal request'].includes(text)
+        toolCall: text === 'redacted-permission' ? {toolCallId:'secret',kind:'read',title:'Read note',rawInput:{Path:fixtureKey}}
+          : text === 'incomplete-permission' ? {toolCallId:'partial',kind:'execute',title:'Unspecified native action'}
+          : ['list fixture files', 'Windows terminal request'].includes(text)
           ? { toolCallId: 'ls', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls -la' } }
           : { toolCallId: 'read', kind: 'read', title: 'Read inventory.txt', rawInput: { path: 'inventory.txt' } },
       } })
@@ -103,6 +114,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.notEqual(response.outcome.optionId, 'always')
     if (failAfterApproval) {
       send({ id: waiting, error: { code: -32603, message: '503 fixture failure' } })
+      continue
+    }
+    if (twice && response.outcome.optionId === 'once') {
+      twice = false
+      send({ id:'ask', method:'session/request_permission', params:{sessionId,
+        options:[{kind:'allow_once',optionId:'once'},{kind:'reject_once',optionId:'no'}],
+        toolCall:{toolCallId:'second',kind:'read',title:'Read second file',rawInput:{Path:'second.txt'}}} })
       continue
     }
     if (response.outcome.optionId !== 'no') update('agent_message_chunk', response.outcome.optionId ?? 'cancelled')

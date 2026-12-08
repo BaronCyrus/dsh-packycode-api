@@ -76,6 +76,7 @@ function toolOf(options) {
 export function createAutoReviewController({
   jev,
   stream,
+  observe,
   readPreference,
   writePreference,
   isWritable = () => typeof writePreference === 'function',
@@ -164,15 +165,16 @@ export function createAutoReviewController({
   const listener = (options, next) => {
     if (rerouted.has(options) || !isOfficialReviewRequest(options)) return next()
     const { model } = preference()
-    if (model === AUTO_REVIEW_SESSION) return next()
-    if (model === AUTO_REVIEW_FLASH) {
+    let result
+    if (model === AUTO_REVIEW_SESSION) result = next()
+    else if (model === AUTO_REVIEW_FLASH) {
       // The official request as it is, on the PackyCode route; its second
       // trip through the waterfall reaches the adapter.
       const routed = { ...options, provider: PROVIDER, model: AUTO_REVIEW_FLASH }
       rerouted.add(routed)
-      return counted(stream(routed), model, toolOf(options))
-    }
-    return jevAnswer(options)
+      result = counted(stream(routed), model, toolOf(options))
+    } else result = jevAnswer(options)
+    return observe ? observe(options, result) : result
   }
 
   /** The projection the settings panel reads; no key material. */

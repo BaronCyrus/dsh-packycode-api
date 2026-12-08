@@ -5,6 +5,9 @@ import { isAbsolute } from 'node:path'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 import { openAntigravitySession } from './antigravity-acp.js'
+import { GEMINI_REVIEW_TOOL, geminiReviewContinuation } from './antigravity-review.js'
+import { startReviewedTurn } from './antigravity-reviewed-turn.js'
+import { readReviewSections } from './auto-review.js'
 import { locateAntigravity } from './antigravity-binary.js'
 import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
 import { geminiTableContext } from './gemini-table-files.js'
@@ -160,6 +163,14 @@ function promptBlocks(history, previous, purpose) {
   return [...blocks, ...history.slice(prior.length).flatMap(item => item.blocks)]
 }
 
+/** A conversation-model reviewer gets its own tool-disabled ACP session. */
+function reviewBlocks(request) {
+  if (!request.reviewSystem) throw new Error('Antigravity requires the official DSH review policy for an Auto review.')
+  readReviewSections({ messages: request.messages })
+  const records = request.messages.map(message => textOf(message.content))
+  return [{ type: 'text', text: request.reviewSystem + '\n\nApply the policy above to these DSH review records and return only the required JSON object.\n' + JSON.stringify(records) }]
+}
+
 /** Stream only text, thinking, activity and usage; agy executes the tools itself. */
 function outputEvents(stream, model, apiKey) {
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
@@ -195,6 +206,19 @@ function outputEvents(stream, model, apiKey) {
   return {
     start() { stream.push({ type: 'start', partial: message }) },
     toolStarted() { ranTool = true },
+    reviewCall(ticket) {
+      finishBlock()
+      const index = message.content.length
+      const toolCall = { type: 'toolCall', id: ticket.id, name: GEMINI_REVIEW_TOOL, arguments: {} }
+      message.content.push(toolCall)
+      stream.push({ type: 'toolcall_start', contentIndex: index, partial: message })
+      toolCall.arguments = ticket.args
+      stream.push({ type: 'toolcall_delta', contentIndex: index, delta: JSON.stringify(ticket.args), partial: message })
+      stream.push({ type: 'toolcall_end', contentIndex: index, toolCall, partial: message })
+      message.stopReason = 'toolUse'
+      stream.push({ type: 'done', reason: 'toolUse', message })
+      stream.end(message)
+    },
     denied(approvalPolicy, windowsTerminal) {
       if (windowsTerminal) {
         windowsTerminalDenied = true
@@ -251,10 +275,12 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
   const interrupted = new Map()
   const live = new Set()
   const dispose = entry => {
-    if (!entry) return
+    if (!entry || !live.has(entry)) return
     clearTimeout(entry.timer)
     if (sessions.get(entry.id) === entry) sessions.delete(entry.id)
     live.delete(entry)
+    if (entry.reviewTurn?.ranTool && entry.pendingUserId && entry.id) interrupted.set(entry.id, entry.pendingUserId)
+    entry.reviewTurn?.close()
     entry.lifetime.abort()
     return entry.cli?.close()
   }
@@ -262,11 +288,14 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const apiKey = options?.apiKey
     if (typeof apiKey !== 'string' || !apiKey) throw new Error('Antigravity requires a key added under Settings → PackyCode.')
     const request = currentRequest()
-    const history = conversationInput(context, request)
+    const classifier = request?.purpose === 'auto-review'
+    const history = classifier ? [] : conversationInput(context, request)
+    const continuation = request.purpose ? undefined : geminiReviewContinuation(request.messages)
+    const resultOfReview = continuation?.result
     const id = request.purpose ? undefined : request.sessionId
     const userId = history.findLast(item => item.role === 'user')?.id
     if (id && userId && interrupted.get(id) === userId) throw new Error('Antigravity may already have run a tool for this message. Send a new message to continue.')
-    interrupted.delete(id)
+    if (!continuation) interrupted.delete(id)
     const policy = request.purpose ? {} : access(request)
     const toolsEnabled = typeof policy.approve === 'function' && typeof request.cwd === 'string' && isAbsolute(request.cwd)
     const sandboxedTools = toolsEnabled && policy.sandboxedTools === true && !policy.plan
@@ -277,16 +306,27 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const maxOutputTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0 ? Math.min(options.maxTokens, limit) : limit
     let entry = id === undefined ? undefined : sessions.get(id)
     if (entry?.busy) throw new Error('An Antigravity turn is already running in this session.')
-    if (entry && (entry.cli?.ended || entry.key !== fingerprint || entry.model !== model.id || entry.cwd !== request.cwd
-      || entry.toolsEnabled !== toolsEnabled || entry.sandboxedTools !== sandboxedTools || entry.maxOutputTokens !== maxOutputTokens
-      || !history.some(item => item.id === entry.lastId))) {
+    const review = toolsEnabled && !policy.plan && !sandboxedTools && request.reviewTool && policy.review?.valid() ? policy.review : undefined
+    const incompatible = entry && (entry.cli?.ended || entry.key !== fingerprint || entry.model !== model.id || entry.cwd !== request.cwd
+      || entry.toolsEnabled !== toolsEnabled || entry.sandboxedTools !== sandboxedTools || entry.maxOutputTokens !== maxOutputTokens)
+    if (continuation) {
+      if (!resultOfReview || !entry?.reviewTurn?.matches(resultOfReview.toolCallId) || entry.pendingUserId !== userId) {
+        throw new Error('This Antigravity action has no matching live review. Send a new message to continue.')
+      }
+      if (incompatible || entry.reviewTurn.review !== review) {
+        dispose(entry)
+        throw new Error('Antigravity permissions, model, credential or workspace changed during review. Send a new message to continue.')
+      }
+    } else if (entry && (incompatible || entry.reviewTurn || !history.some(item => item.id === entry.lastId))) {
+      const samePending = entry.reviewTurn && entry.pendingUserId === userId
       dispose(entry)
+      if (samePending) throw new Error('The Antigravity action is pending or may already have run. Send a new message to continue.')
       entry = undefined
     }
-    const blocks = promptBlocks(history, entry?.lastId, request.purpose)
+    const blocks = resultOfReview ? undefined : classifier ? reviewBlocks(request) : promptBlocks(history, entry?.lastId, request.purpose)
     if (!entry) {
       if (live.size >= MAX_SESSIONS) {
-        const idle = [...live].find(candidate => !candidate.busy)
+        const idle = [...live].find(candidate => !candidate.busy && !candidate.reviewTurn)
         if (!idle) throw new Error('All Antigravity CLI sessions are busy. Wait for a turn to finish.')
         dispose(idle)
       }
@@ -303,10 +343,20 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, effort, purpose: request.purpose, maxOutputTokens, cwd: request.cwd, toolsEnabled, sandboxedTools, signal })
       signal.throwIfAborted()
       output.start()
-      const files = platform === 'win32' && sandboxedTools && typeof tableFiles === 'function'
+      const files = !resultOfReview && platform === 'win32' && sandboxedTools && typeof tableFiles === 'function'
         ? await geminiTableContext(request.messages, (queries, deadline) => tableFiles(request, queries, deadline), signal, apiKey) : undefined
       signal.throwIfAborted()
       entry.pendingUserId = userId
+      if (review) {
+        entry.reviewTurn ??= startReviewedTurn({ cli: entry.cli, blocks, policy, effort, cwd: request.cwd, lifetime: entry.lifetime })
+        const complete = await entry.reviewTurn.deliver(output, signal, resultOfReview)
+        if (complete) {
+          entry.lastId = userId
+          entry.reviewTurn.close()
+          entry.reviewTurn = undefined
+        }
+        return
+      }
       const result = await entry.cli.prompt(files ? [files, ...blocks] : blocks, {
         ...policy, effort, signal,
         update(event) {
@@ -323,13 +373,14 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     } catch (error) {
       // The host's idle watchdog can retry outside this stream. Never execute an
       // interrupted action a second time for the very same durable user input.
+      if (entry.reviewTurn?.ranTool) markTool()
       if (toolStarted && id && userId && live.has(entry)) interrupted.set(id, userId)
       dispose(entry)
       throw error
     } finally {
       entry.busy = false
-      entry.pendingUserId = undefined
-      if (id === undefined || !entry.lastId || entry.lifetime.signal.aborted) dispose(entry)
+      if (!entry.reviewTurn) entry.pendingUserId = undefined
+      if (id === undefined || (!entry.lastId && !entry.reviewTurn) || entry.lifetime.signal.aborted) dispose(entry)
       else {
         entry.timer = setTimeout(() => dispose(entry), IDLE_MS)
         entry.timer.unref()
@@ -347,9 +398,14 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       interrupted.delete(String(id))
       return dispose(sessions.get(String(id)))
     },
+    endReviewTurn(id) {
+      const entry = sessions.get(String(id))
+      if (entry?.reviewTurn && !entry.reviewTurn.finished) return dispose(entry)
+    },
     permissionsChanged(id) {
       const key = String(id)
       const entry = sessions.get(key)
+      if (entry?.reviewTurn) return dispose(entry)
       if (!entry?.sandboxedTools) return
       // A submitted sandboxed command may already have run when permission is revoked.
       if (entry.pendingUserId) interrupted.set(key, entry.pendingUserId)

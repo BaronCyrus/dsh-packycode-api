@@ -216,12 +216,13 @@ function desktopContext({ planActive = false } = {}) {
       on: () => () => {},
     },
   }
-  const state = { planActive }
+  const state = { planActive, model: 'claude-opus-5-5', preset: 'workspace-write' }
   const services = {
     agents: { currentInitiator: () => agent },
-    sessionProjections: { stateOf: (_session, key) => (key === 'modelSelection' ? { pending: { provider: 'packycode', model: 'claude-opus-5-5' }, lastUsed: null } : undefined) },
+    sessionProjections: { stateOf: (_session, key) => (key === 'modelSelection' ? { pending: { provider: 'packycode', model: state.model }, lastUsed: null } : undefined) },
     agentPresets: { serviceFor: (_agent, name) => (name === 'planMode' ? { get: () => ({ active: state.planActive }) } : undefined) },
-    permissionPresets: { current: () => 'workspace-write', presets: { 'workspace-write': { sandbox: 'workspace-write', approval: 'ask' } } },
+    approval: { request: () => 'rejected' },
+    permissionPresets: { current: () => state.preset, presets: { 'workspace-write': { sandbox: 'workspace-write', approval: 'ask' } } },
   }
   ctx.get = name => services[name]
   ctx.on = (name, listener) => { (listeners[name] ??= []).push(listener); return () => {} }
@@ -305,4 +306,27 @@ test('the groups alone decide: a stored route pin is ignored, and a cc key never
   assert.equal(cli.processes.opened, 0)
   assert.equal(Object.hasOwn(cli, 'transport'), false)
   assert.equal(Object.hasOwn(cli, 'writable'), false)
+})
+
+
+test('the initiating Gemini agent offers its review tool only for its own session-selected Auto turns', t => {
+  const fx = desktopContext()
+  t.after(async () => { for (const dispose of fx.seen.disposers.reverse()) await dispose() })
+  apply(fx.ctx, {})
+  fx.state.model = 'gemini-4-neon'
+  fx.turnStart()
+  assert.equal(fx.tools.has('antigravity_action'), false)
+  fx.state.preset = 'auto'
+  fx.turnStart()
+  assert.equal(fx.tools.has('antigravity_action'), true)
+  assert.equal(fx.tools.has('claude_code'), false)
+  fx.turnEnd()
+  fx.state.planActive = true
+  fx.turnStart()
+  assert.equal(fx.tools.has('antigravity_action'), false)
+  fx.state.planActive = false
+  fx.turnStart()
+  fx.state.model = 'gpt-6.2-sol'
+  fx.turnStart()
+  assert.equal(fx.tools.has('antigravity_action'), false)
 })
