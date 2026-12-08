@@ -317,10 +317,12 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
         dispose(entry)
         throw new Error('Antigravity permissions, model, credential or workspace changed during review. Send a new message to continue.')
       }
+    } else if (entry?.reviewTurn && entry.pendingUserId === userId) {
+      // A retry of the original step can race the audited result for this prompt.
+      if (incompatible || entry.reviewTurn.review !== review) dispose(entry)
+      throw new Error('The Antigravity action is pending or may already have run. Send a new message to continue.')
     } else if (entry && (incompatible || entry.reviewTurn || !history.some(item => item.id === entry.lastId))) {
-      const samePending = entry.reviewTurn && entry.pendingUserId === userId
       dispose(entry)
-      if (samePending) throw new Error('The Antigravity action is pending or may already have run. Send a new message to continue.')
       entry = undefined
     }
     const blocks = resultOfReview ? undefined : classifier ? reviewBlocks(request) : promptBlocks(history, entry?.lastId, request.purpose)
@@ -348,7 +350,10 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       signal.throwIfAborted()
       entry.pendingUserId = userId
       if (review) {
-        entry.reviewTurn ??= startReviewedTurn({ cli: entry.cli, blocks, policy, effort, cwd: request.cwd, lifetime: entry.lifetime })
+        entry.reviewTurn ??= startReviewedTurn({
+          cli: entry.cli, blocks, policy, effort, cwd: request.cwd,
+          signal: entry.lifetime.signal, cancel: () => dispose(entry),
+        })
         const complete = await entry.reviewTurn.deliver(output, signal, resultOfReview)
         if (complete) {
           entry.lastId = userId
@@ -381,7 +386,8 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       entry.busy = false
       if (!entry.reviewTurn) entry.pendingUserId = undefined
       if (id === undefined || (!entry.lastId && !entry.reviewTurn) || entry.lifetime.signal.aborted) dispose(entry)
-      else {
+      else if (!entry.reviewTurn) {
+        // A CLI waiting for DSH approval still belongs to the active turn.
         entry.timer = setTimeout(() => dispose(entry), IDLE_MS)
         entry.timer.unref()
       }

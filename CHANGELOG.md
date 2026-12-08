@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.8
+
+- Gemini tool calls waiting for DSH Auto review or a user's one-time approval now survive the five-minute idle timeout. The idle timer starts after the CLI finishes its prompt.
+- If DSH retries the original request while a tool is waiting, the matching audited result can still resume that tool exactly once. If the CLI ends the prompt before DSH answers, the plugin releases the session and discards the late decision.
+
 ## 1.6.7
 
 - Opted-in Gemini sessions can use DSH’s official Auto review for individual Antigravity ACP permission requests, including a terminal command while continuing a referenced session on Windows. The review tool is scoped to the initiating agent and is never sent to the native CLI as a tool.

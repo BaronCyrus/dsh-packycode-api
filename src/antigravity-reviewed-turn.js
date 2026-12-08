@@ -1,8 +1,7 @@
 /** One native ACP prompt can span several audited DSH model/tool steps. */
 const GONE = 'The pending Antigravity review expired or was cancelled. Send a new message to continue.'
 
-export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }) {
-  const signal = lifetime.signal
+export function startReviewedTurn({ cli, blocks, policy, effort, cwd, signal, cancel }) {
   signal.throwIfAborted()
   const review = policy.review
   const events = []
@@ -15,7 +14,7 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
     if (closed) return
     // A native peer waiting for its next DSH step must not grow an unbounded buffer.
     queuedChars += characters(event)
-    if (events.length >= 512 || queuedChars > 1_048_576) { lifetime.abort(); return }
+    if (events.length >= 512 || queuedChars > 1_048_576) { cancel(); return }
     events.push(event)
     notify()
   }
@@ -38,6 +37,11 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
   }
   signal.addEventListener('abort', close, { once: true })
 
+  function finish(event) {
+    // If the CLI stops waiting before DSH answers, release its suspended session.
+    if (pending) cancel()
+    else emit(event)
+  }
   async function onePermission(call, redacted) {
     if (closed || signal.aborted || !review.valid()) return false
     const ticket = redacted ? undefined : review.stage(call, cwd, signal)
@@ -65,7 +69,7 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
       if (allowed) ranTool = true
       else emit({ kind: 'denied' })
     },
-  })).then(result => { settle(false); emit({ kind: 'done', result }) }, error => { settle(false); emit({ kind: 'error', error }) })
+  })).then(result => finish({ kind: 'done', result }), error => finish({ kind: 'error', error }))
 
   return {
     review, close,
@@ -73,7 +77,6 @@ export function startReviewedTurn({ cli, blocks, policy, effort, cwd, lifetime }
     get finished() { return finished },
     matches(id) { return !!id && pending?.ticket.id === id },
     async deliver(output, stepSignal, result) {
-      const cancel = () => lifetime.abort()
       stepSignal.addEventListener('abort', cancel, { once: true })
       try {
         stepSignal.throwIfAborted()

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { reviewFixture } from './fixtures/gemini-auto-review.mjs'
+import { openAntigravitySession } from '../src/antigravity-acp.js'
 import { GEMINI_REVIEW_TOOL } from '../src/antigravity-review.js'
 import { answerChunks } from '../src/auto-review.js'
 import { officialRequest2022 } from './fixtures/official-auto-review.mjs'
@@ -87,6 +88,80 @@ test('closing the turn while the reviewer waits discards its late allow and all 
   assert.equal((await pending).isError,true)
   const late=await fx.modelStep()
   assert.equal(late.finish.kind,'error')
+})
+
+test('a reviewed CLI prompt survives the idle timeout and is evicted normally after completion', async t => {
+  const open = t.mock.fn(openAntigravitySession)
+  const asked = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  const fx = await reviewFixture({
+    cwd: process.cwd(), binary, open, decide: () => deny,
+    manual() { asked.resolve(); return answer.promise },
+  })
+  t.after(() => fx.close())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const idleTimeout = 5 * 60_000
+
+  fx.start('permission')
+  const { call } = await fx.modelStep()
+  const cli = await open.mock.calls[0].result
+  t.after(() => cli.close())
+  const audit = fx.runTool(call)
+  await asked.promise
+  t.mock.timers.tick(idleTimeout + 1)
+  answer.resolve('allowed-once')
+  assert.equal((await audit).isError, false)
+  t.mock.timers.tick(idleTimeout + 1)
+  const resumed = await fx.modelStep()
+  assert.equal(resumed.finish.kind, 'stop', resumed.finish.failure?.message)
+  assert.equal(text(resumed), 'once')
+  assert.equal(fx.seen.manual, 1)
+  assert.equal(fx.seen.reviews.length, 1)
+  assert.equal(cli.ended, false)
+
+  t.mock.timers.tick(idleTimeout)
+  assert.equal(cli.ended, true)
+})
+
+test('a native prompt ending during DSH review releases the session and rejects the late decision', async t => {
+  const endPrompt = Promise.withResolvers()
+  const close = t.mock.fn()
+  let permission
+  const fx = await reviewFixture({
+    cwd: process.cwd(), binary, decide: () => allow,
+    open: async () => ({
+      close,
+      prompt(_blocks, turn) {
+        permission = turn.approve({ toolCallId: 'read', kind: 'read', title: 'Read fixture', rawInput: { Path: 'fixture.txt' } }, turn.signal)
+        return endPrompt.promise
+      },
+    }),
+  })
+  t.after(() => fx.close())
+  fx.start('permission')
+  const { call } = await fx.modelStep()
+  endPrompt.resolve({ stopReason: 'cancelled' })
+  assert.equal(await permission, false)
+  assert.equal(close.mock.callCount(), 1)
+  assert.equal((await fx.runTool(call)).isError, true)
+})
+
+test('retrying the original request leaves its pending CLI review available for the audited result', async t => {
+  const fx = await reviewFixture({ cwd: process.cwd(), binary, decide: () => allow })
+  t.after(() => fx.close())
+  fx.start('permission')
+  const original = [...fx.messages]
+  const { call } = await fx.modelStep()
+  assert.equal((await fx.runTool(call)).isError, false)
+  const audited = [...fx.messages]
+
+  const retry = await fx.modelStep(undefined, { messages: original })
+  assert.equal(retry.finish.kind, 'error')
+  assert.match(retry.finish.failure.message, /pending or may already have run/)
+  const resumed = await fx.modelStep(undefined, { messages: audited })
+  assert.equal(resumed.finish.kind, 'stop', resumed.finish.failure?.message)
+  assert.equal(text(resumed), 'once')
+  assert.equal(fx.seen.reviews.length, 1)
 })
 
 test('unoffered tools, incomplete operations and redacted inputs take the normal DSH approval path',async t=>{
