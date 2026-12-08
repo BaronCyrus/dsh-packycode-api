@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.6
+
+- Windows Gemini chats using Full Access now find project tables from a direct user request. The plugin queries the active workspace’s DSH file-reference index and gives the CLI up to 32 candidate relative paths. Users can ask for mission and localization tables without supplying paths or file mentions.
+- The CLI can read matching text tables and localization files with its native `read_file` tool. Excel workbooks can be located by name. The CLI text reader does not decode binary workbook cells.
+- Added regression coverage for workspace identity, query cancellation, explicit file mentions, and the native Windows flow from a path-free prompt to two verified file reads with zero approval requests.
+
 ## 1.6.5
 
 - Windows Gemini chats with Full Access can switch the current chat to Workspace Write from the composer before running a terminal command on Windows Server or older Windows builds. Other Windows hosts offer the same action after a native terminal request is rejected under Full Access.
