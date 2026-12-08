@@ -22,7 +22,7 @@ import { AUTO_REVIEW_MODELS, createJevReviewer, DEFAULT_AUTO_REVIEW_MODEL, RETIR
 import { createAutoReviewController } from './auto-review-controller.js'
 import { createBalanceReader } from './balance.js'
 import { createClaudeAgentBridge } from './claude-agent-tools.js'
-import { antigravityAccess, createAntigravityTransport, revokesAntigravityAccess } from './antigravity-transport.js'
+import { antigravityAccess, createAntigravityTransport, createWindowsTerminalReview, revokesAntigravityAccess } from './antigravity-transport.js'
 import { createAntigravityCliManager } from './antigravity-install.js'
 import { ANTIGRAVITY_CLI_CHANNEL, createAntigravityCliRpc } from './antigravity-cli-rpc.js'
 import { isAntigravityModel } from './antigravity-models.js'
@@ -300,11 +300,12 @@ function mountPackyCode(ctx, config, profileFiber) {
     }),
     logger: ctx.logger,
   })
+  const terminalReview = createWindowsTerminalReview()
   const antigravity = createAntigravityTransport({
     access(request) {
       let agent
       try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return {} }
-      return antigravityAccess(agent, request.sessionId, serviceFor)
+      return antigravityAccess(agent, request.sessionId, serviceFor, terminalReview)
     },
   })
   ctx.effect(() => () => antigravity.close(), 'packycode-api: Antigravity CLI processes')
@@ -560,6 +561,12 @@ function mountPackyCode(ctx, config, profileFiber) {
     groups,
     hosts,
     preference: hostPreference,
+    geminiTerminalReview(sessionId, model) {
+      const agent = ctx.get?.('agents')?.get?.(sessionId)
+      if (!agent || agent.session.id !== sessionId) return false
+      const next = nextModelOf(agent)
+      return next.provider === PROVIDER && next.model === model && terminalReview.offer(agent, serviceFor)
+    },
     conversationActivity(sessionId, model) {
       const turn = runningTurns.get(sessionId)
       if (!turn?.keyId || turn.model !== model) return {}

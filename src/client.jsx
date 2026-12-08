@@ -19,6 +19,7 @@ import { installImagePresentation, PackyCodeImagesCard, PackyCodeImageShortcut }
 import { fill, KeyBalance, QuotaHover } from './client-balance.jsx'
 import { KeyRenameForm, useKeyRename } from './client-key-rename.jsx'
 import { DiagnosticsCard } from './client-diagnostics.jsx'
+import { installGeminiTerminalReview } from './client-gemini-terminal.jsx'
 import { CLAUDE_TASKS, claudeTaskNode } from './claude-tasks.js'
 import { ClaudeTaskList, ClaudeToolCard } from './client-claude-tool.jsx'
 
@@ -1585,6 +1586,7 @@ export function apply(ctx) {
 }
 
 function registerComposerSlots(ctx, connection, call, t) {
+  installGeminiTerminalReview(ctx, call, t)
   ctx.slots.inject('conversation.input.model.options', () => ctx.slots.register({
     name: 'conversation.input.model.options',
     id: 'packycode-gpt-fast',

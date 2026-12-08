@@ -7,7 +7,7 @@ import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { locateAntigravity } from '../src/antigravity-binary.js'
 import { isAntigravityModel } from '../src/antigravity-models.js'
 import { createKeyChooser } from '../src/key-chooser.js'
-import { antigravityAccess, createAntigravityTransport, revokesAntigravityAccess } from '../src/antigravity-transport.js'
+import { antigravityAccess, createAntigravityTransport, createWindowsTerminalReview, revokesAntigravityAccess } from '../src/antigravity-transport.js'
 import { PackyCodeKeyRing } from '../src/key-ring.js'
 import { createRouteAdapter } from '../src/route.js'
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
@@ -23,7 +23,7 @@ const model = 'gemini-4-carbon'
 const key = 'sk-fixture-agy-only'
 const user = (text, kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }] })
 
-async function route(t, { policy, locate = () => binary, groups = ['gemini'], modelId = model } = {}) {
+async function route(t, { policy, locate = () => binary, groups = ['gemini'], modelId = model, platform } = {}) {
   const ring = new PackyCodeKeyRing(fakeCredentials())
   await ring.add('sk-fixture-other', 'other')
   await ring.add(key, 'Gemini key')
@@ -33,7 +33,7 @@ async function route(t, { policy, locate = () => binary, groups = ['gemini'], mo
     covers: (id, model) => id === chosen.id && groups.includes('gemini') && isAntigravityModel(model),
     groupsOf: id => id === chosen.id ? groups : ['codex'],
   } })
-  const antigravity = createAntigravityTransport({ binary: locate, access: () => policy ?? {} })
+  const antigravity = createAntigravityTransport({ platform, binary: locate, access: () => policy ?? {} })
   t.after(() => antigravity.close())
   t.mock.method(globalThis, 'fetch', () => assert.fail('no HTTP fallback for this key'))
   const image = createVisionFixture('red')
@@ -274,4 +274,46 @@ test('revoking full access stops an in-flight native turn and a new turn uses st
   assert.match((await run(input)).finish.failure.message, /may already have run a tool/u)
   policy.approve = () => false
   assert.match((await run([user('list fixture files')])).text, /declined/u)
+})
+
+test('Windows offers a session-scoped review preset before the first command on known affected hosts and after a genuine terminal rejection elsewhere', async t => {
+  const agent = { session: { id: 'dsh-fixture' } }
+  const other = { session: { id: 'other' } }
+  let current = 'danger-full-access', target = { sandbox: 'workspace-write', approval: 'ask' }, outcome = 'rejected', plan = false
+  const services = {
+    planMode: { get: () => ({ active: plan }) },
+    approval: { overrideOf: () => current === 'danger-full-access' ? 'never' : 'ask', request: () => outcome },
+    permissionPresets: { current: () => current, resolve: name => name === 'workspace-write' ? target : { sandbox: 'danger-full-access', approval: 'never' } },
+  }
+  const serviceFor = (_agent, key) => services[key]
+  const reviewFor = (platform, kernel, edition) => createWindowsTerminalReview({ platform, kernel, edition })
+  const desktop = reviewFor('win32', '10.0.26200', 'Windows 11 Pro')
+  for (const review of [reviewFor('win32', '10.0.26100', 'Windows Server 2025 Datacenter'), reviewFor('win32', '10.0.19045', 'Windows 10 Pro')]) {
+    assert.equal(review.offer(agent, serviceFor), true)
+  }
+  assert.equal(reviewFor('darwin', '23.4.0', 'Darwin').offer(agent, serviceFor), false)
+  assert.equal(desktop.offer(agent, serviceFor), false)
+  const policy = antigravityAccess(agent, agent.session.id, serviceFor, desktop)
+  const { run } = await route(t, { policy, platform: 'win32' })
+  const first = user('permission')
+  assert.match((await run([first])).text, /never policy/u)
+  assert.equal(desktop.offer(agent, serviceFor), false, 'a denied file read is a different operation')
+  const blocked = await run([first, user('Windows terminal request')])
+  assert.match(blocked.text, /Windows.*\/permission workspace-write/su)
+  assert.equal(desktop.offer(agent, serviceFor), true)
+  assert.equal(desktop.offer(other, serviceFor), false)
+  target = { sandbox: 'danger-full-access', approval: 'ask' }
+  assert.equal(desktop.offer(agent, serviceFor), false, 'never offer a custom target with wider access')
+  target = { sandbox: 'workspace-write', approval: 'never' }
+  assert.equal(desktop.offer(agent, serviceFor), false)
+  target = { sandbox: 'workspace-write', approval: 'ask' }
+  plan = true
+  assert.equal(desktop.offer(agent, serviceFor), false)
+  plan = false
+  current = 'workspace-write'
+  assert.equal(desktop.offer(agent, serviceFor), false)
+  outcome = 'allowed-once'
+  const reviewPolicy = antigravityAccess(agent, agent.session.id, serviceFor, desktop)
+  assert.equal(reviewPolicy.sandboxedTools, false)
+  assert.equal(await reviewPolicy.approve({ kind: 'execute', rawInput: { CommandLine: 'dir' } }, new AbortController().signal), true)
 })

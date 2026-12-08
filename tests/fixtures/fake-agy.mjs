@@ -79,13 +79,13 @@ for await (const line of createInterface({ input: process.stdin })) {
         update('agent_message_chunk', 'inventory.txt')
         done(id)
       }
-    } else if (['permission', 'permission-error', 'cross-session', 'list fixture files'].includes(text)) {
+    } else if (['permission', 'permission-error', 'cross-session', 'list fixture files', 'Windows terminal request'].includes(text)) {
       waiting = id
       failAfterApproval = text === 'permission-error'
       send({ id: 'ask', method: 'session/request_permission', params: {
         sessionId: text === 'cross-session' ? 'foreign' : sessionId,
         options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'no' }],
-        toolCall: text === 'list fixture files'
+        toolCall: ['list fixture files', 'Windows terminal request'].includes(text)
           ? { toolCallId: 'ls', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls -la' } }
           : { toolCallId: 'read', kind: 'read', title: 'Read inventory.txt', rawInput: { path: 'inventory.txt' } },
       } })

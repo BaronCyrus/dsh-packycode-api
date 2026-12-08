@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.5
+
+- Windows Gemini chats with Full Access can switch the current chat to Workspace Write from the composer before running a terminal command on Windows Server or older Windows builds. Other Windows hosts offer the same action after a native terminal request is rejected under Full Access.
+- The action runs DSH’s session-scoped permission command on an explicit click. Commands requiring approval are submitted to DSH for a fresh decision. A rejected Windows terminal request also explains how to recover in clients without the composer action.
+- Added native Windows regression coverage for file reads, PowerShell directory listing, policy rejection and one-time approval using the official Antigravity CLI and a loopback model fixture.
+
 ## 1.6.4
 
 - Antigravity CLI management now uses the dedicated authenticated DSH channel `/antigravity-cli` for local detection, official release lookup and installation. The settings card works independently of the PackyCode account and model channel.

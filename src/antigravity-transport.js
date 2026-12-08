@@ -1,5 +1,6 @@
 /** Adapt an official Antigravity agent session to the pi-ai stream DSH consumes. */
 import { createHash } from 'node:crypto'
+import { release, version } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
@@ -38,6 +39,31 @@ function sessionToolPolicy(agent, approval, serviceFor) {
   return { plan, approvalPolicy, sandboxedTools: false }
 }
 
+const terminalCommand = call => call?.kind === 'execute' && typeof call.rawInput?.CommandLine === 'string'
+
+/** The OS hint only changes the composer. The CLI and DSH decide every permission as usual. */
+export function createWindowsTerminalReview({ platform = process.platform, kernel = release(), edition = version() } = {}) {
+  const windows = platform === 'win32'
+  const build = /^10\.0\.(\d+)(?:\.|$)/u.exec(kernel)
+  const knownLimited = /server/iu.test(edition) || (build !== null && Number(build[1]) < 26100)
+  const refused = new WeakSet()
+  return {
+    record(session, call, policy) {
+      if (windows && policy.sandboxedTools && policy.approvalPolicy === 'never' && terminalCommand(call)) refused.add(session)
+    },
+    offer(agent, serviceFor) {
+      if (!windows || !agent?.session || (!knownLimited && !refused.has(agent.session))) return false
+      try {
+        const approval = serviceFor(agent, 'approval')
+        if (typeof approval?.request !== 'function' || !sessionToolPolicy(agent, approval, serviceFor).sandboxedTools) return false
+        const presets = serviceFor(agent, 'permissionPresets')
+        const target = presets?.resolve?.('workspace-write') ?? presets?.presets?.['workspace-write']
+        return target?.sandbox === 'workspace-write' && target.approval === 'ask'
+      } catch { return false }
+    },
+  }
+}
+
 /** These committed DSH events revoke an already running workspace grant. */
 export function revokesAntigravityAccess(event) {
   switch (event?.type) {
@@ -50,12 +76,13 @@ export function revokesAntigravityAccess(event) {
 }
 
 /** Resolve plan mode and one-time approvals in the initiating agent's DSH preset. */
-export function antigravityAccess(agent, sessionId, serviceFor) {
+export function antigravityAccess(agent, sessionId, serviceFor, terminalReview) {
   if (!agent?.session || String(agent.session.id) !== sessionId) return {}
   const approval = serviceFor(agent, 'approval')
   if (typeof approval?.request !== 'function') return {}
+  const policy = sessionToolPolicy(agent, approval, serviceFor)
   return {
-    ...sessionToolPolicy(agent, approval, serviceFor),
+    ...policy,
     async approve(call, signal) {
       if (signal.aborted) return false
       const description = [call.title, JSON.stringify(call.rawInput ?? call.content ?? call.locations ?? {})].filter(Boolean).join('\n')
@@ -63,6 +90,7 @@ export function antigravityAccess(agent, sessionId, serviceFor) {
         agent, signal, toolName: 'antigravity', reason: description,
         displayReason: { zh: `Antigravity 请求执行\n${description}`, en: `Antigravity requests permission\n${description}` },
       })
+      if (result === 'rejected' && !signal.aborted) terminalReview?.record(agent.session, call, policy)
       return result === 'allowed-once' && !signal.aborted
     },
   }
@@ -165,7 +193,11 @@ function outputEvents(stream, model, apiKey) {
   return {
     start() { stream.push({ type: 'start', partial: message }) },
     toolStarted() { ranTool = true },
-    denied(approvalPolicy) {
+    denied(approvalPolicy, windowsTerminal) {
+      if (windowsTerminal) {
+        denialMessage = 'Antigravity 在 Windows 上执行这条终端命令需要审批。当前会话的 never 策略已拒绝。请切换到允许询问的权限预设，然后重新发送请求并确认命令。DSH 默认配置可输入 `/permission workspace-write`。 / Windows terminal approval was rejected by this session’s never policy. Switch to a preset that asks, then resend and review the command.'
+        return
+      }
       denialMessage = approvalPolicy === 'never'
         ? '此操作需要额外审批，当前会话的审批策略为 never。可切换到允许询问的权限预设后重试。 / The session’s never policy rejected a required approval.'
         : 'Antigravity 的工具请求未获批准。 / The Antigravity tool request was declined.'
@@ -206,7 +238,7 @@ function outputEvents(stream, model, apiKey) {
 }
 
 /** A process belongs to one DSH session, model, workspace and selected key. */
-export function createAntigravityTransport({ binary = locateAntigravity, access = () => ({}), open = openAntigravitySession } = {}) {
+export function createAntigravityTransport({ binary = locateAntigravity, access = () => ({}), open = openAntigravitySession, platform = process.platform } = {}) {
   const sessions = new Map()
   const interrupted = new Map()
   const live = new Set()
@@ -270,9 +302,9 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
           if (sandboxedTools && (event?.sessionUpdate === 'tool_call' || event?.sessionUpdate === 'tool_call_update')) markTool()
           output.update(event)
         },
-        permissionDecision(allowed) {
+        permissionDecision(allowed, call) {
           if (allowed) markTool()
-          else output.denied(policy.approvalPolicy)
+          else output.denied(policy.approvalPolicy, platform === 'win32' && sandboxedTools && policy.approvalPolicy === 'never' && terminalCommand(call))
         },
       })
       output.done(result)

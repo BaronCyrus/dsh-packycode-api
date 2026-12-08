@@ -39,7 +39,7 @@ const keyId = payload => String(payload?.id ?? '')
  *   web search controller (without one, its endpoints refuse).
  * @returns a handler for `connection.rpc.handle(CHANNEL, handler)`.
  */
-export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
+export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, geminiTerminalReview, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
   const need = (service, message) => {
     if (service === undefined) throw new Error(message)
     return service
@@ -115,6 +115,9 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
         ...(composerSettings === undefined ? {} : { showComposerBalance }),
       }
     },
+    'gemini/terminal-review': payload => ({
+      available: typeof payload?.sessionId === 'string' && isAntigravityModel(payload.model) && geminiTerminalReview?.(payload.sessionId, payload.model) === true,
+    }),
     'conversation/activity': payload => conversationActivity?.(payload?.sessionId, payload?.model) ?? {},
     groups: async payload => {
       const reading = await groupReader().read({ force: payload?.force === true })

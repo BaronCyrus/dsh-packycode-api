@@ -22,7 +22,7 @@ async function permission(params, turn) {
   if (!allow || typeof allow.optionId !== 'string') return cancelled()
   const allowed = await turn.approve(params.toolCall, turn.signal)
   if (turn.signal.aborted) return cancelled()
-  turn.permissionDecision?.(allowed === true)
+  turn.permissionDecision?.(allowed === true, params.toolCall)
   const choice = allowed === true ? allow : params.options.find(option => option.kind === 'reject_once')
   return typeof choice?.optionId === 'string'
     ? { outcome: { outcome: 'selected', optionId: choice.optionId } } : cancelled()

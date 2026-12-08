@@ -49,6 +49,7 @@ export const STYLE = `
 .pkc-quota[data-align=end]>.pkc-quota-tooltip{left:auto;right:0}
 .pkc-quota:hover>.pkc-quota-tooltip,.pkc-quota:focus-within>.pkc-quota-tooltip{visibility:visible;opacity:1}
 .pkc-image-result,.pkc-image-chat{display:flex;flex-direction:column;gap:10px;padding:8px 0}
+.pkc-terminal-review{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:8px 12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
 .pkc-task-list{padding:6px 0;color:var(--dsw-alias-label-secondary);font-size:13px}
 .pkc-task-list summary{width:fit-content;cursor:pointer}
 .pkc-task-list ul{margin:6px 0;padding-inline-start:22px;overflow-wrap:anywhere}
