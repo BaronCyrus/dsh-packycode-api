@@ -9,7 +9,7 @@ const file = path => ({ kind: 'file', path })
 const pathsOf = block => JSON.parse(block.text.split('\n')[1])
 
 test('a natural Mission and localization request discovers relevant paths without mentions or unrelated table names', async () => {
-  const question = user('我后续想要拓展我项目的游戏任务设计，你可以先过一下已有的任务，在Mission表里，任务文案在各种本地化表里。')
+  const question = user('请先过一下本项目已有的任务，配置在Mission表里，文案请对照本地化表。')
   const result = await geminiTableContext([question, user('quoted history', 'session-reference')], async (queries, deadline) => {
     assert.ok(queries.includes('mission') && queries.includes('localization'))
     assert.equal(deadline.aborted, false)
@@ -34,6 +34,7 @@ test('only the current direct request can ask for a project lookup', async () =>
     [user('请用 Markdown 列出一个比较表格')],
     [user('帮我查找数据库里的表格')],
     [user('请用 read_file 读取项目里的 @Tables/Mission.csv')],
+    [user('在 @Tables/Mission.csv 这份任务表中找出第一个任务')],
   ]) assert.equal(await geminiTableContext(messages,never,signal),undefined)
   let words
   const result = await geminiTableContext([user('不用 PowerShell，直接找装备表')], async q => {words=q;return [[]]},signal)

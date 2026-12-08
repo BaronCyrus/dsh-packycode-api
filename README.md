@@ -256,6 +256,8 @@ DSH 自带一个实验性插件「自动授权审查」，默认关闭。开启�
 
 Gemini 的对话、图片和工具续聊由 `agy acp` 处理。插件将所选模型和对应 Key 写入私有临时配置，确认 CLI 已加载该模型后，在发送首条消息前删除含 Key 的文件。CLI 不可用时，对话会提示安装或检查 `agy`。
 
+在 Windows 的「完全权限」Gemini 会话里，可以直接说「帮我找项目里的任务表和本地化表，核对任务 ID 和中文名」。插件用 DSH 当前工作区的文件引用索引自动查找候选表，不需要输入文件路径或使用 `@`。模型收到与请求相关的相对路径，文本表和本地化文件由 Antigravity 的 `read_file` 读取。每轮最多提供 32 个候选路径。此功能也可定位 Excel 工作簿；当前 CLI 的文本读取器无法解析二进制 `.xlsx` 的单元格。
+
 在 Windows Server 和 Windows 10 等较旧系统上，Antigravity 的终端沙箱可能不可用。Gemini 选中「完全权限」时，输入框上方会提供「本会话切换为工作区写入」。点击后提交任务，DSH 会就终端命令向你询问。在其他 Windows 环境，若完全权限下的终端审批被拒，也会出现该入口，请切换后重新发送。也可以在当前会话输入 `/permission workspace-write`。已知路径的文本表格可以直接交给 CLI 的 `read_file` 读取。[Google 终端沙箱说明](https://antigravity.google/docs/sandbox/?tab=cli)
 
 同一会话可连续追问。会话关闭或空闲五分钟后，插件清理临时目录。再次使用时，从 DSH 的可见对话历史恢复上下文。生成或刷新 Gemini 会话标题时，插件统一使用独立的 Gemini 4 Hydrogen `low` 会话。正文按会话所选的模型和思考档位继续运行。模型覆盖情况以 [PackyCode 模型广场](https://www.packyapi.ai/api/pricing) 为准。
