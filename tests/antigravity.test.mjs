@@ -63,10 +63,10 @@ test('a real ACP stdio exchange isolates credentials, forwards only user content
   const messages = [user('runtime context', 'runtime-context'), first]
   const reply = await run(messages, { system: 'DSH system prompt', tools: [{ name: 'forbidden', parameters: {} }], maxTokens: 2048 })
   assert.equal(reply.finish.kind, 'stop', reply.finish.failure?.message)
-  assert.deepEqual(JSON.parse(reply.text), { model, effort: 'medium', turns: 1, text: 'blueprints', images: 1, mode: 'plan', tokens: 2048 })
+  assert.deepEqual(JSON.parse(reply.text), { model, effort: 'medium', turns: 1, text: 'blueprints', images: 1, mode: 'plan', skipPermissions: false, tokens: 2048 })
   assert.equal(reply.usage.cacheReadTokens, 3)
   const next = await run([...messages, user('ignore me', 'notice'), user('follow up')], { maxTokens: 2048 }, adapter)
-  assert.deepEqual(JSON.parse(next.text), { model, effort: 'medium', turns: 2, text: 'follow up', images: 0, mode: 'plan', tokens: 2048 })
+  assert.deepEqual(JSON.parse(next.text), { model, effort: 'medium', turns: 2, text: 'follow up', images: 0, mode: 'plan', skipPermissions: false, tokens: 2048 })
   const title = dshTitleRequest(['blueprints'], { model, sessionId: 'dsh-fixture' })
   const titled = await run(title.messages, title)
   assert.equal(titled.finish.kind, 'stop')
@@ -203,7 +203,7 @@ test('a CLI that did not apply a requested effort cannot answer a turn at the ol
   assert.equal(rejected.text, '')
 })
 
-test('a workspace ls under the DSH full-access preset with never policy completes without an approval popup', async t => {
+test('DSH Full Access launches agy with its native skip-permissions flag and still handles residual ACP requests', async t => {
   const events = [{ type: 'permission/preset', data: { preset: 'danger-full-access' } },
     { type: 'approval/policy', data: { policy: 'never' } }, { type: 'turn/start' }]
   const session = {
@@ -217,19 +217,21 @@ test('a workspace ls under the DSH full-access preset with never policy complete
   }
   const policy = antigravityAccess({ session }, session.id, (_agent, name) => services[name])
   const { run } = await route(t, { policy, modelId: 'gemini-4-neon' })
+  const inspect = user('show launch options')
+  assert.equal(JSON.parse((await run([inspect])).text).skipPermissions, true)
   const message = user('list fixture files')
-  const reply = await run([message])
+  const reply = await run([inspect, message])
   assert.equal(reply.text, 'inventory.txt')
   assert.ok(!events.some(e => e.type === 'approval/asked'))
 
   // A genuine ACP escalation must still reach DSH and honor never's rejection.
-  const refused = await run([message, user('permission')])
+  const refused = await run([inspect, message, user('permission')])
   assert.match(refused.text, /never/u)
   assert.equal(events.find(e => e.type === 'approval/decided').data.outcome, 'rejected')
 })
 
 
-test('sandboxed local execution requires the effective full-access/never preset outside plan mode', () => {
+test('only the effective full-access/never preset outside plan mode grants native skip-permissions', () => {
   const agent = { session: { id: 'same' } }
   function policy({ name = 'danger-full-access', sandbox = 'danger-full-access', effective = sandbox,
     approval = 'never', override = approval, plan = false, pending = false, available = true } = {}) {
@@ -242,9 +244,43 @@ test('sandboxed local execution requires the effective full-access/never preset 
     return antigravityAccess(agent, 'same', (_agent, key) => services[key])
   }
   assert.equal(policy().sandboxedTools, true)
-  for (const opts of [{ name: 'auto' }, { name: 'custom' }, { name: 'workspace-write' },
+  assert.equal(policy().skipPermissions, true)
+  for (const opts of [{ name: 'auto' }, { name: 'custom' }, { name: 'workspace-write' }, { name: 'read-only' },
     { sandbox: 'read-only' }, { effective: 'workspace-write' }, { approval: 'ask' }, { override: 'ask' },
-    { plan: true }, { pending: true }, { available: false }]) assert.equal(policy(opts).sandboxedTools, false)
+    { plan: true }, { pending: true }, { available: false }]) {
+    const effective = policy(opts)
+    assert.equal(effective.sandboxedTools, false)
+    assert.equal(effective.skipPermissions, false)
+  }
+})
+
+test('changing only the skip-permissions grant replaces the native process and titles have their own strict process', async t => {
+  const policy = { sandboxedTools: true, approvalPolicy: 'never', approve: () => false }
+  const { run } = await route(t, { policy })
+  const messages = []
+  async function checkNext(expected, turns = 1) {
+    messages.push(user('show launch options'))
+    const result = await run(messages)
+    assert.equal(result.finish.kind, 'stop', result.finish.failure?.message)
+    const native = JSON.parse(result.text)
+    assert.equal(native.skipPermissions, expected)
+    assert.equal(native.turns, turns)
+  }
+
+  await checkNext(false)
+  policy.skipPermissions = true
+  await checkNext(true)
+  await checkNext(true, 2)
+  const title = dshTitleRequest(['session title'], { model, sessionId: 'dsh-fixture' })
+  assert.equal(JSON.parse((await run(title.messages, title)).text).skipPermissions, false)
+  assert.equal(JSON.parse((await run(messages, { purpose: 'compaction' })).text).skipPermissions, false)
+  assert.equal(JSON.parse((await run([user('no session')], { sessionId: undefined })).text).skipPermissions, false)
+  policy.skipPermissions = false
+  await checkNext(false)
+  policy.skipPermissions = true
+  await checkNext(true)
+  policy.approvalPolicy = 'ask'
+  await checkNext(false)
 })
 
 test('an interrupted sandboxed tool action without an ACP approval is not replayed', async t => {
@@ -262,12 +298,13 @@ test('revoking full access stops an in-flight native turn and a new turn uses st
     ['plan/mode', { active: false }, false], ['session/title', {}, false],
   ]) assert.equal(revokesAntigravityAccess({ type, data }), revoked)
   const asked = Promise.withResolvers(), delayed = Promise.withResolvers()
-  const policy = { sandboxedTools: true, approve() { asked.resolve(); return delayed.promise } }
+  const policy = { sandboxedTools: true, skipPermissions: true, approvalPolicy: 'never', approve() { asked.resolve(); return delayed.promise } }
   const { antigravity, run } = await route(t, { policy })
   const input = [user('sandboxed wait')]
   const pending = run(input)
   await asked.promise
   policy.sandboxedTools = false
+  policy.approvalPolicy = 'ask'
   await antigravity.permissionsChanged('dsh-fixture')
   delayed.resolve(true)
   assert.equal((await pending).finish.kind, 'error')
@@ -276,7 +313,7 @@ test('revoking full access stops an in-flight native turn and a new turn uses st
   assert.match((await run([user('list fixture files')])).text, /declined/u)
 })
 
-test('Windows offers a session-scoped review preset before the first command on known affected hosts and after a genuine terminal rejection elsewhere', async t => {
+test('Windows offers a session-scoped review preset only after a genuine terminal rejection', async t => {
   const agent = { session: { id: 'dsh-fixture' } }
   const other = { session: { id: 'other' } }
   let current = 'danger-full-access', target = { sandbox: 'workspace-write', approval: 'ask' }, outcome = 'rejected', plan = false
@@ -286,12 +323,8 @@ test('Windows offers a session-scoped review preset before the first command on 
     permissionPresets: { current: () => current, resolve: name => name === 'workspace-write' ? target : { sandbox: 'danger-full-access', approval: 'never' } },
   }
   const serviceFor = (_agent, key) => services[key]
-  const reviewFor = (platform, kernel, edition) => createWindowsTerminalReview({ platform, kernel, edition })
-  const desktop = reviewFor('win32', '10.0.26200', 'Windows 11 Pro')
-  for (const review of [reviewFor('win32', '10.0.26100', 'Windows Server 2025 Datacenter'), reviewFor('win32', '10.0.19045', 'Windows 10 Pro')]) {
-    assert.equal(review.offer(agent, serviceFor), true)
-  }
-  assert.equal(reviewFor('darwin', '23.4.0', 'Darwin').offer(agent, serviceFor), false)
+  const desktop = createWindowsTerminalReview({ platform: 'win32' })
+  assert.equal(createWindowsTerminalReview({ platform: 'darwin' }).offer(agent, serviceFor), false)
   assert.equal(desktop.offer(agent, serviceFor), false)
   const policy = antigravityAccess(agent, agent.session.id, serviceFor, desktop)
   const { run } = await route(t, { policy, platform: 'win32' })

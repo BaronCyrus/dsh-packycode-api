@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.9
+
+- Selecting Full Access for a foreground Gemini chat with the effective `never` approval policy starts the official Antigravity CLI with `--dangerously-skip-permissions`. Changing the grant starts a fresh CLI. Plan mode, titles and other background requests keep their own permission scope.
+- On Windows, the composer offers a switch to Workspace Write after the CLI requests extra terminal approval and DSH rejects it. On a host without the native terminal sandbox, a Full Access command can run with the current Windows account's permissions.
+
 ## 1.6.8
 
 - Gemini tool calls waiting for DSH Auto review or a user's one-time approval now survive the five-minute idle timeout. The idle timer starts after the CLI finishes its prompt.

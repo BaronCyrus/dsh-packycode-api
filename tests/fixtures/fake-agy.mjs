@@ -20,7 +20,8 @@ assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS, undefined)
 assert.ok(['strict', 'proceed-in-sandbox'].includes(settings.toolPermission))
 assert.equal(settings.allowNonWorkspaceAccess, false)
 assert.ok(process.argv.includes('--sandbox') && process.argv.includes('--include-default-customizations=false'))
-assert.ok(!process.argv.includes('--dangerously-skip-permissions'))
+const skipPermissions = process.argv.includes('--dangerously-skip-permissions')
+if (settings.toolPermission === 'strict') assert.equal(skipPermissions, false)
 if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
 const selected = config.models.defaultModelId
 const neon = /^gemini-4-neon-(low|medium|high|xhigh)$/u.exec(selected)
@@ -106,7 +107,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       update('agent_thought_chunk', 'Thinking.')
       const images = params.prompt.filter(block => block.type === 'image').length
-      update('agent_message_chunk', JSON.stringify({ model, effort, turns, text, images, mode, tokens: config.models.list[0].maxOutputTokens }))
+      update('agent_message_chunk', JSON.stringify({ model, effort, turns, text, images, mode, skipPermissions, tokens: config.models.list[0].maxOutputTokens }))
       done(id)
     }
   }

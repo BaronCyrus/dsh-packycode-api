@@ -163,11 +163,12 @@ async function runCase(bridge, name, action, sandboxedTools, allowExpected) {
   session.append('turn/start', {})
   const access = antigravityAccess(agent, session.id, serviceFor, review)
   assert.equal(access.sandboxedTools, sandboxedTools)
+  assert.equal(access.skipPermissions, sandboxedTools)
   trial = { name, action, sandboxedTools, allowExpected, offeredBefore: review.offer(agent, serviceFor), requests: 0, markerRead: false, asked: 0, allowed: 0 }
   const signal = AbortSignal.timeout(45_000)
   const cli = await bridge.openAntigravitySession({
     binary, apiKey: 'loopback-fixture-only', model, effort, maxOutputTokens: 2048, cwd: workspace,
-    toolsEnabled: true, sandboxedTools: access.sandboxedTools, signal,
+    toolsEnabled: true, sandboxedTools: access.sandboxedTools, skipPermissions: access.skipPermissions, signal,
   })
   try {
     const result = await cli.prompt([{ type: 'text', text: 'Inspect the test Mission table in the current project.' }], {
@@ -191,16 +192,14 @@ async function runCase(bridge, name, action, sandboxedTools, allowExpected) {
   }
   assert.ifError(trial.gatewayError)
   assert.ok(trial.requests > 0, 'Local fixture did not see a model request')
-  if (sandboxedTools && windows && trial.asked && action === 'shell') assert.ok(trial.offeredAfter, 'terminal rejection should offer the session switch')
-  if (!sandboxedTools) assert.equal(trial.offeredBefore, false, 'hide the switch once the session uses Workspace Write')
-  if (allowExpected) {
-    assert.equal(trial.allowed, 1, 'Strict mode must receive the single expected approval')
-    assert.equal(trial.markerRead, true, 'The approved operation must read the generated marker')
-  } else if (trial.asked) {
-    assert.equal(trial.markerRead, false, 'The refused operation must not read the generated marker')
+  if (sandboxedTools) {
+    assert.equal(trial.asked, 0, 'Full Access must complete the fixture operation without requesting approval')
+    assert.equal(trial.markerRead, true, 'The native tool must return the generated marker')
   } else {
-    assert.equal(sandboxedTools, true, 'Strict control must request approval')
-    assert.equal(trial.markerRead, true, 'The native operation must read the generated marker')
+    assert.equal(trial.offeredBefore, false, 'hide the switch in Workspace Write')
+    assert.equal(trial.asked, 1, 'Workspace Write must request approval')
+    assert.equal(trial.allowed, Number(allowExpected))
+    assert.equal(trial.markerRead, allowExpected, 'The native result must match the DSH decision')
   }
 }
 
@@ -221,7 +220,7 @@ async function checkTableDiscovery(bridge) {
   let searches = 0
   const cli = createAntigravityTransport({
     platform: 'win32', binary: () => binary, open: bridge.openAntigravitySession,
-    access: () => ({ sandboxedTools: true, approvalPolicy: 'never', approve() { trial.asked++; return false } }),
+    access: () => ({ sandboxedTools: true, skipPermissions: true, approvalPolicy: 'never', approve() { trial.asked++; return false } }),
     tableFiles(request, queries, signal) { searches++; return lookupTableFiles(owner, request, serviceFor, queries, signal) },
   })
   let record
@@ -324,9 +323,7 @@ try {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)
   })
-  if (process.env.EXPECT_GEMINI_PREFLIGHT) {
-    assert.equal(review.offer(agent, serviceFor), process.env.EXPECT_GEMINI_PREFLIGHT === 'yes', 'first-turn composer recommendation')
-  }
+  assert.equal(review.offer(agent, serviceFor), false, 'a fresh Full Access session needs no recovery action')
   const bridge = await setupTransport('http://127.0.0.1:' + server.address().port)
   const cases = [
     ['full-workspace-shell', 'shell', true, false],

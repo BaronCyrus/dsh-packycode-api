@@ -1,6 +1,5 @@
 /** Adapt an official Antigravity agent session to the pi-ai stream DSH consumes. */
 import { createHash } from 'node:crypto'
-import { release, version } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
@@ -19,7 +18,7 @@ const IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 8
 const textOf = blocks => blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
 
-/** Only the effective, named full-access preset can run ordinary workspace tools without asking. */
+/** The session's effective Full Access preset is the grant for native permission skipping. */
 function sessionToolPolicy(agent, approval, serviceFor) {
   const { session } = agent
   let plan = false, approvalPolicy
@@ -36,20 +35,18 @@ function sessionToolPolicy(agent, approval, serviceFor) {
       const sandbox = sandboxPolicy ? sandboxPolicy.resolve?.({ session })?.mode : spec?.sandbox
       approvalPolicy ??= spec?.approval
       if (spec?.sandbox === 'danger-full-access' && spec.approval === 'never' && sandbox === spec.sandbox && approvalPolicy === 'never') {
-        return { plan, approvalPolicy, sandboxedTools: true }
+        return { plan, approvalPolicy, sandboxedTools: true, skipPermissions: true }
       }
     }
   } catch { /* An unknown policy keeps the strict ACP approval path. */ }
-  return { plan, approvalPolicy, sandboxedTools: false }
+  return { plan, approvalPolicy, sandboxedTools: false, skipPermissions: false }
 }
 
 const terminalCommand = call => call?.kind === 'execute' && typeof call.rawInput?.CommandLine === 'string'
 
-/** The OS hint only changes the composer. The CLI and DSH decide every permission as usual. */
-export function createWindowsTerminalReview({ platform = process.platform, kernel = release(), edition = version() } = {}) {
+/** Offer a manual retry only after this Windows session actually needed an ACP approval. */
+export function createWindowsTerminalReview({ platform = process.platform } = {}) {
   const windows = platform === 'win32'
-  const build = /^10\.0\.(\d+)(?:\.|$)/u.exec(kernel)
-  const knownLimited = /server/iu.test(edition) || (build !== null && Number(build[1]) < 26100)
   const refused = new WeakSet()
   return {
     record(session, call, policy) {
@@ -57,7 +54,7 @@ export function createWindowsTerminalReview({ platform = process.platform, kerne
     },
     clear(session) { refused.delete(session) },
     offer(agent, serviceFor) {
-      if (!windows || !agent?.session || (!knownLimited && !refused.has(agent.session))) return false
+      if (!windows || !refused.has(agent?.session)) return false
       try {
         const approval = serviceFor(agent, 'approval')
         if (typeof approval?.request !== 'function' || !sessionToolPolicy(agent, approval, serviceFor).sandboxedTools) return false
@@ -299,6 +296,8 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     const policy = request.purpose ? {} : access(request)
     const toolsEnabled = typeof policy.approve === 'function' && typeof request.cwd === 'string' && isAbsolute(request.cwd)
     const sandboxedTools = toolsEnabled && policy.sandboxedTools === true && !policy.plan
+    // Callers that granted only sandboxed tools keep that scope.
+    const skipPermissions = sandboxedTools && Boolean(id) && policy.skipPermissions === true && policy.approvalPolicy === 'never'
     const fingerprint = createHash('sha256').update(apiKey).digest('hex')
     const spec = ANTIGRAVITY_MODELS[model.id]
     const effort = options.reasoning ?? spec.defaultEffort
@@ -308,7 +307,8 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     if (entry?.busy) throw new Error('An Antigravity turn is already running in this session.')
     const review = toolsEnabled && !policy.plan && !sandboxedTools && request.reviewTool && policy.review?.valid() ? policy.review : undefined
     const incompatible = entry && (entry.cli?.ended || entry.key !== fingerprint || entry.model !== model.id || entry.cwd !== request.cwd
-      || entry.toolsEnabled !== toolsEnabled || entry.sandboxedTools !== sandboxedTools || entry.maxOutputTokens !== maxOutputTokens)
+      || entry.toolsEnabled !== toolsEnabled || entry.sandboxedTools !== sandboxedTools || entry.skipPermissions !== skipPermissions
+      || entry.maxOutputTokens !== maxOutputTokens)
     if (continuation) {
       if (!resultOfReview || !entry?.reviewTurn?.matches(resultOfReview.toolCallId) || entry.pendingUserId !== userId) {
         throw new Error('This Antigravity action has no matching live review. Send a new message to continue.')
@@ -332,7 +332,7 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
         if (!idle) throw new Error('All Antigravity CLI sessions are busy. Wait for a turn to finish.')
         dispose(idle)
       }
-      entry = { id, key: fingerprint, model: model.id, cwd: request.cwd, toolsEnabled, sandboxedTools, maxOutputTokens, lifetime: new AbortController() }
+      entry = { id, key: fingerprint, model: model.id, cwd: request.cwd, toolsEnabled, sandboxedTools, skipPermissions, maxOutputTokens, lifetime: new AbortController() }
       live.add(entry)
       if (id !== undefined) sessions.set(id, entry)
     }
@@ -342,7 +342,10 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
     let toolStarted = false
     const markTool = () => { toolStarted = true; output.toolStarted() }
     try {
-      entry.cli ??= await open({ binary: await binary(), apiKey, model: model.id, effort, purpose: request.purpose, maxOutputTokens, cwd: request.cwd, toolsEnabled, sandboxedTools, signal })
+      entry.cli ??= await open({
+        binary: await binary(), apiKey, model: model.id, effort, purpose: request.purpose, maxOutputTokens,
+        cwd: request.cwd, toolsEnabled, sandboxedTools, skipPermissions, signal,
+      })
       signal.throwIfAborted()
       output.start()
       const files = !resultOfReview && platform === 'win32' && sandboxedTools && typeof tableFiles === 'function'

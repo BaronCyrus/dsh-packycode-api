@@ -42,7 +42,6 @@ jobs:
       - name: Run native CLI against a loopback gateway
         env:
           AGY_PROBE_ARCH: ${{ matrix.cli }}
-          EXPECT_GEMINI_PREFLIGHT: ${{ matrix.runner == 'windows-11-arm' && 'no' || 'yes' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

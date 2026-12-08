@@ -29,7 +29,7 @@ async function permission(params, turn, redacted) {
 }
 
 /** Starts in a private home. The gateway file is removed before the first prompt. */
-export async function openAntigravitySession({ binary, apiKey, model, effort, purpose, maxOutputTokens, cwd, toolsEnabled, sandboxedTools, signal }) {
+export async function openAntigravitySession({ binary, apiKey, model, effort, purpose, maxOutputTokens, cwd, toolsEnabled, sandboxedTools, skipPermissions, signal }) {
   if (!binary) throw new Error('未找到 Antigravity CLI。请在设置 → PackyCode → Antigravity CLI 安装后重试。 / Install Antigravity CLI under Settings → PackyCode.')
   if (!apiKey || !Object.hasOwn(ANTIGRAVITY_MODELS, model)) throw new Error('Antigravity requires a stored PackyCode key and a supported Gemini model.')
   const title = purpose === 'session-title'
@@ -90,7 +90,9 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
       models: { defaultModelId: selected, list: modelIds.map(modelId => ({ modelId, maxTokens: 1_048_576, maxOutputTokens, supportsImages: true })) },
     }), { mode: 0o600 })
     signal.throwIfAborted()
-    child = spawn(binary, ['acp', '--sandbox', '--disable-telemetry', '--include-default-customizations=false', '--log-file', devNull], {
+    const args = ['acp', '--sandbox', '--disable-telemetry', '--include-default-customizations=false', '--log-file', devNull]
+    if (proceedInSandbox && skipPermissions === true) args.push('--dangerously-skip-permissions')
+    child = spawn(binary, args, {
       env: isolatedAntigravityEnvironment(home), cwd: home, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32',
     })
     exited = new Promise(resolve => child.once('close', resolve))
