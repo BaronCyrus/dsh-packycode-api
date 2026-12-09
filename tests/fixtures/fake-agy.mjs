@@ -46,6 +46,10 @@ const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg
 const result = (id, data) => send({ id, result: data })
 const update = (sessionUpdate, text) => send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } } })
 const done = id => result(id, { stopReason: 'end_turn', usage: { inputTokens: 10, cachedReadTokens: 3, outputTokens: 4, totalTokens: 14 } })
+// agy 1.5.25 reports this GenAI safety finish as a text update followed by end_turn.
+const pupReason = 'Request is blocked due to the account restrictions for Prohibited Use Policy (PUP) violations.'
+const pupWarning = '\n⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: '
+  + pupReason + ' If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting).\nOutput retries exhausted after 4 attempts\n'
 
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result: response } = JSON.parse(line)
@@ -102,6 +106,18 @@ for await (const line of createInterface({ input: process.stdin })) {
           ? { toolCallId: 'ls', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls -la' } }
           : { toolCallId: 'read', kind: 'read', title: 'Read inventory.txt', rawInput: { path: 'inventory.txt' } },
       } })
+    } else if (text === 'quote the fixture refusal' || text === 'fixture PUP refusal' || (text.startsWith('Summarize ') && text.includes('fixture PUP refusal'))) {
+      if (text === 'quote the fixture refusal') update('agent_message_chunk', 'The diagnostic was quoted below.\n```text')
+      if (text.startsWith('Summarize ')) {
+        update('agent_message_chunk', pupWarning)
+      } else {
+        update('agent_message_chunk', pupWarning.slice(0, 30))
+        update('agent_message_chunk', pupWarning.slice(30))
+      }
+      if (text === 'quote the fixture refusal') update('agent_message_chunk', '```\nEnd of quotation.')
+      done(id)
+    } else if (text === 'fixture PUP RPC error') {
+      send({ id, error: { code: -32603, message: '403: ' + pupReason + ' ' + fixtureKey } })
     } else if (text === 'fixture error') {
       send({ id, error: { code: -32603, message: 'fixture error with ' + fixtureKey } })
     } else {

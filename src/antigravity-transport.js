@@ -10,7 +10,7 @@ import { readReviewSections } from './auto-review.js'
 import { locateAntigravity } from './antigravity-binary.js'
 import { ANTIGRAVITY_MODELS } from './antigravity-models.js'
 import { geminiTableContext } from './gemini-table-files.js'
-import { conversationInput, promptBlocks, textOf } from './antigravity-input.js'
+import { checkpointKey, conversationInput, promptBlocks, resumeIndex, textOf } from './antigravity-input.js'
 import { currentRequest } from './request-context.js'
 import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
 
@@ -112,6 +112,11 @@ function outputEvents(stream, model, apiKey) {
     role: 'assistant', api: model.api, model: model.id, provider: model.provider, timestamp: Date.now(),
     content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost }, stopReason: 'stop',
   }
+  const recordUsage = usage => {
+    if (!usage) return
+    const cached = usage.cachedReadTokens ?? 0
+    message.usage = { input: Math.max(0, (usage.inputTokens ?? 0) - cached), output: usage.outputTokens ?? 0, cacheRead: cached, cacheWrite: usage.cachedWriteTokens ?? 0, totalTokens: usage.totalTokens ?? 0, cost }
+  }
   const redact = createDeltaRedactor([apiKey])
   let type, field, block, denialMessage, windowsTerminalDenied = false, ranTool = false
   const emitDelta = delta => {
@@ -180,17 +185,14 @@ function outputEvents(stream, model, apiKey) {
       }
       const reason = result?.stopReason
       if (!['end_turn', 'max_tokens', 'max_turn_requests'].includes(reason)) throw new Error('Antigravity stopped: ' + (reason ?? 'unknown reason'))
-      const u = result.usage
-      if (u) {
-        const cached = u.cachedReadTokens ?? 0
-        message.usage = { input: Math.max(0, (u.inputTokens ?? 0) - cached), output: u.outputTokens ?? 0, cacheRead: cached, cacheWrite: u.cachedWriteTokens ?? 0, totalTokens: u.totalTokens ?? 0, cost }
-      }
+      recordUsage(result.usage)
       message.stopReason = reason === 'end_turn' ? 'stop' : 'length'
       stream.push({ type: 'done', reason: message.stopReason, message })
       stream.end(message)
     },
     error(error, signal) {
       finishBlock()
+      recordUsage(error?.usage)
       message.stopReason = signal?.aborted ? 'aborted' : 'error'
       // DSH retries network/quota failures. An accepted native action may have
       // side effects, and replaying the prompt could run that action again.
@@ -262,9 +264,10 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
       entry = undefined
     }
     const previous = entry?.reviewTurn ? undefined : entry?.lastId
-    const blocks = resultOfReview ? undefined : classifier ? reviewBlocks(request) : promptBlocks(history, previous, request.purpose)
+    const resumeAt = resumeIndex(history, previous, entry?.checkpoints)
+    const blocks = resultOfReview ? undefined : classifier ? reviewBlocks(request) : promptBlocks(history, request.purpose, previous, resumeAt)
     // Only an actionable replacement can displace an otherwise compatible CLI.
-    if (entry && !continuation && (entry.reviewTurn || !history.some(item => item.id === entry.lastId))) {
+    if (entry && !continuation && resumeAt < 0) {
       dispose(entry)
       entry = undefined
     }
@@ -294,6 +297,7 @@ export function createAntigravityTransport({ binary = locateAntigravity, access 
         ? await geminiTableContext(request.messages, (queries, deadline) => tableFiles(request, queries, deadline), signal, apiKey) : undefined
       signal.throwIfAborted()
       if (id && userId && !continuation) interrupted.delete(id)
+      if (id && !continuation) entry.checkpoints = checkpointKey(history)
       entry.pendingUserId = userId
       if (review) {
         entry.reviewTurn ??= startReviewedTurn({

@@ -138,6 +138,47 @@ test('compaction summarizes selected history even when none of it is an actionab
   assert.equal(JSON.parse(resumed.text).turns, 2)
 })
 
+test('Neon reports a native PUP refusal as a failed compaction and keeps the foreground session', async t => {
+  const { run } = await route(t, { modelId: 'gemini-4-neon' })
+  const input = user('Open the inventory')
+  assert.equal((await run([input])).finish.kind, 'stop')
+
+  const selected = [user('fixture PUP refusal'), assistant('Counted 12 items.')]
+  const directive = { role: 'user', content: [{ type: 'text', text: 'Summarize the selected conversation.' }] }
+  const result = await run([...selected, directive], { purpose: 'compaction' })
+  assert.equal(result.finish.kind, 'error', 'a CLI warning must never become a DSH checkpoint')
+  assert.equal(result.finish.failure.code, 'PI_AI_ERROR')
+  assert.match(result.finish.failure.message, /Prohibited Use Policy/u)
+  assert.match(result.finish.failure.message, /未生成摘要/u)
+  assert.equal(result.text, '')
+  assert.equal(result.usage.totalTokens, 14, 'agy reported usage for the refused attempts')
+
+  const next = await run([input, assistant('Opened.'), user('Check the inventory count')])
+  assert.equal(JSON.parse(next.text).turns, 2)
+})
+
+test('Neon distinguishes a fragmented terminal PUP warning from a reply quoting it', async t => {
+  const { run } = await route(t, { modelId: 'gemini-4-neon' })
+  const blocked = await run([user('fixture PUP refusal')])
+  assert.equal(blocked.finish.kind, 'error')
+  assert.equal(blocked.finish.failure.code, 'PI_AI_ERROR')
+  assert.match(blocked.finish.failure.message, /Prohibited Use Policy/u)
+  assert.equal(blocked.text, '')
+
+  const quoted = await run([user('quote the fixture refusal')])
+  assert.equal(quoted.finish.kind, 'stop')
+  assert.match(quoted.text, /Output retries exhausted after 4 attempts\n```\nEnd of quotation\.$/u)
+})
+
+test('a PUP refusal in an ACP error is terminal even when it includes an HTTP status', async t => {
+  const { run } = await route(t, { modelId: 'gemini-4-neon' })
+  const blocked = await run([user('fixture PUP RPC error')])
+  assert.equal(blocked.finish.kind, 'error')
+  assert.equal(blocked.finish.failure.code, 'PI_AI_ERROR')
+  assert.match(blocked.finish.failure.message, /Prohibited Use Policy/u)
+  assert.ok(!JSON.stringify(blocked).includes(key))
+})
+
 test('a checkpoint is quoted for a fresh user request and cannot start a foreground action by itself', async t => {
   let launches = 0
   const { run } = await route(t, { locate: () => { launches++; return binary } })
@@ -171,6 +212,30 @@ test('a live Gemini session quotes intervening completed work before the next go
   ])))
   assert.doesNotMatch(native.text, /Native reply already seen/u)
   assert.ok(native.text.endsWith('Report the count'))
+})
+
+test('Neon rebuilds from a committed checkpoint even when DSH retains its last answered user message', async t => {
+  const { run } = await route(t, { modelId: 'gemini-4-neon' })
+  const eight = [1, 2, 3, 4].flatMap(n => [user('Count shelf ' + n), assistant('Shelf counted.')])
+  const retained = user('Record the total')
+  const answer = assistant('Total recorded.')
+  assert.equal(JSON.parse((await run([...eight, retained])).text).turns, 1)
+
+  const compacted = [checkpoint('Four shelves have been counted.'), retained]
+  assert.match((await run(compacted)).finish.failure.message, /already answered/u)
+  const next = [...compacted, answer, user('What was recorded?')]
+  const rebuilt = JSON.parse((await run(next)).text)
+  assert.equal(rebuilt.turns, 1, 'the old CLI still holds the eight replaced records')
+  assert.ok(rebuilt.text.includes(JSON.stringify([
+    { role: 'summary', text: 'Four shelves have been counted.' },
+    { role: 'user', text: 'Record the total' }, { role: 'assistant', text: 'Total recorded.' },
+  ])))
+  assert.ok(rebuilt.text.endsWith('What was recorded?'))
+  assert.doesNotMatch(rebuilt.text, /Count shelf/u)
+
+  const later = JSON.parse((await run([...next, assistant('Four shelves.'), user('Continue')])).text)
+  assert.equal(later.turns, 2)
+  assert.equal(later.text, 'Continue')
 })
 
 test('only a sourced goal can start a round and a malformed goal does not block later user input', async t => {

@@ -37,7 +37,8 @@ export function conversationInput(context, request) {
     if (request.purpose !== 'session-title') {
       const source = message.source?.kind
       if (source === 'compact-checkpoint') {
-        history.push({ role: 'summary', text: textOf(message.content) })
+        const text = textOf(message.content)
+        history.push({ role: 'summary', text, checkpointId: message.source.compactionId ?? message.id ?? text })
         continue
       }
       if (!isAntigravityTurnSource(source)) continue
@@ -70,7 +71,24 @@ function priorContext(history) {
   return { type: 'text', text: 'Prior conversation for context:\n' + JSON.stringify(quotedHistory(history)) }
 }
 
-export function promptBlocks(history, previous, purpose) {
+/** Checkpoints that replaced portions of the DSH history already sent to agy. */
+export function checkpointKey(history, end = history.length) {
+  const ids = []
+  for (let index = 0; index < end; index++) {
+    if (history[index].role === 'summary') ids.push(history[index].checkpointId)
+  }
+  return JSON.stringify(ids)
+}
+
+/** The last native turn can survive appended history, but not a replacement of its input or reply. */
+export function resumeIndex(history, answeredId, checkpoints) {
+  if (answeredId === undefined) return -1
+  const index = history.findIndex(item => item.id === answeredId)
+  if (index < 0 || history[index + 1]?.role === 'summary') return -1
+  return checkpointKey(history, index) === checkpoints ? index : -1
+}
+
+export function promptBlocks(history, purpose, answeredId, resumeAt) {
   // DSH summarizes a selected span. That span can consist entirely of a previous
   // checkpoint, assistant replies or metadata, independently of the live user turn.
   if (purpose === 'compaction') return [{
@@ -84,13 +102,12 @@ export function promptBlocks(history, previous, purpose) {
   if (purpose) throw new Error('Antigravity does not support this DSH background request.')
   if (last !== history.length - 1) throw new Error('Antigravity needs a new user message after the last assistant response.')
   if (!history[last].blocks.length) throw new Error('DSH did not supply a readable goal for this round. Send the goal as a new message to continue.')
-  const at = previous === undefined ? -1 : history.findIndex(message => message.id === previous)
-  if (at === last) throw new Error('Antigravity has already answered this user message.')
-  const tail = history.slice(at + 1)
+  if (answeredId !== undefined && history[last].id === answeredId) throw new Error('Antigravity has already answered this user message.')
+  const tail = history.slice(resumeAt + 1)
   const boundary = tail.findLastIndex(item => item.role !== 'user') + 1
   // A live CLI already knows its own reply. Quote any other intervening history
   // through the last reply or checkpoint, so only outstanding requests become turns.
-  const knownReply = at !== -1 && tail[0]?.role === 'assistant'
+  const knownReply = resumeAt !== -1 && tail[0]?.role === 'assistant'
   const prior = tail.slice(knownReply ? 1 : 0, boundary)
   const blocks = prior.length ? [priorContext(prior)] : []
   for (const [index, item] of prior.entries()) {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.12
+
+- Gemini compaction reports a Prohibited Use Policy (PUP) refusal as a failed request even when Antigravity sends the diagnostic as assistant text and ends the turn normally. DSH keeps the selected history and records the usage reported by the CLI.
+- When DSH replaces history the CLI has already seen, the next Gemini turn starts a fresh Antigravity session with the new checkpoint and retained messages. Subsequent turns reuse that session.
+
 ## 1.6.11
 
 - The Antigravity CLI settings card offers **Update Antigravity CLI** when Google's release is newer than the installed version. The button runs the detected executable's `update` command on the DSH host, including before a PackyCode key is added.

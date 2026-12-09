@@ -15,6 +15,49 @@ const allActions = ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)'
 const externalActions = ['read_url(*)', 'execute_url(*)', 'mcp(*)', 'unsandboxed(*)']
 const cancelled = () => ({ outcome: { outcome: 'cancelled' } })
 
+const pupReason = 'Request is blocked due to the account restrictions for Prohibited Use Policy (PUP) violations.'
+const pupWarning = '⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: ' + pupReason
+const exhaustedAttempts = /^[^\r\n]*\r?\nOutput retries exhausted after \d+ attempts?$/u
+
+function pupFailure(purpose, usage) {
+  const message = purpose === 'compaction' ? 'Gemini 因使用政策限制拒绝了本次压缩，未生成摘要。' : 'Gemini 因使用政策限制拒绝了本次请求。'
+  const error = new Error(message + ' / Gemini blocked this request under its Prohibited Use Policy (PUP). [反馈 / Send feedback](https://aistudio.google.com/docs/troubleshooting).')
+  error.usage = usage
+  return error
+}
+
+/** agy can emit its own terminal PUP diagnostic as assistant text and then return end_turn. */
+function promptUpdates(forward, purpose) {
+  let pending = ''
+  const flush = () => {
+    if (pending) forward?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: pending } })
+    pending = ''
+  }
+  return {
+    update(event) {
+      if (event?.sessionUpdate === 'agent_message_chunk' && event.content?.type === 'text' && typeof event.content.text === 'string') {
+        const candidate = pending + event.content.text
+        const start = candidate.trimStart()
+        // Hold only a possible native warning. Ordinary replies keep streaming.
+        if (candidate.length <= 2048 && (pupWarning.startsWith(start) || start.startsWith(pupWarning))) {
+          pending = candidate
+          return
+        }
+        flush()
+      } else if (['agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(event?.sessionUpdate)) flush()
+      forward?.(event)
+    },
+    finish(result) {
+      const text = pending.trim()
+      if (result?.stopReason === 'end_turn' && text.startsWith(pupWarning) && exhaustedAttempts.test(text.slice(pupWarning.length))) {
+        throw pupFailure(purpose, result.usage)
+      }
+      flush()
+      return result
+    },
+  }
+}
+
 /** Only a DSH decision on this request can select a single-use permission. */
 async function permission(params, turn, redacted) {
   if (!turn?.approve || !Array.isArray(params.options) || !params.toolCall) return cancelled()
@@ -110,8 +153,10 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
         const entry = pending.get(message.id)
         if (!entry) return
         pending.delete(message.id)
-        if (message.error) entry.reject(new Error(redactSecrets(message.error.message ?? 'Antigravity ACP error', [apiKey])))
-        else entry.resolve(message.result)
+        if (message.error) {
+          const detail = redactSecrets(message.error.message ?? 'Antigravity ACP error', [apiKey])
+          entry.reject(detail.includes(pupReason) ? pupFailure(purpose) : new Error(detail))
+        } else entry.resolve(message.result)
         return
       }
       const params = message.params
@@ -152,7 +197,8 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
       async prompt(blocks, turn) {
         if (active) throw new Error('An Antigravity turn is already running in this session.')
         turn.signal.throwIfAborted()
-        active = turn
+        const output = promptUpdates(turn.update, purpose)
+        active = { ...turn, update: output.update }
         const cancel = () => {
           send({ method: 'session/cancel', params: { sessionId } })
           onAbort()
@@ -172,7 +218,7 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
             }
             currentEffort = turn.effort
           }
-          return await call('session/prompt', { sessionId, prompt: blocks })
+          return output.finish(await call('session/prompt', { sessionId, prompt: blocks }))
         } finally {
           turn.signal.removeEventListener('abort', cancel)
           active = undefined
