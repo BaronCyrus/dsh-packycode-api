@@ -62,6 +62,9 @@ test('semver parsing and comparison drive the update badge', () => {
   assert.equal(compareSemver('1.0.3', '1.0.4'), -1)
   assert.equal(compareSemver('1.0.4', '1.0.3'), 1)
   assert.equal(compareSemver('1.0.0', '1.0.0-rc.1'), 1)
+  assert.equal(compareSemver('1.0.0-rc.10', '1.0.0-rc.2'), 1)
+  assert.equal(compareSemver('1.0.0-rc', '1.0.0-rc.1'), -1)
+  assert.equal(compareSemver('1.0.0-1', '1.0.0-alpha'), -1)
   assert.equal(compareSemver('not-a-version', '1.0.3'), undefined)
 })
 

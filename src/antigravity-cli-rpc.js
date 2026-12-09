@@ -11,8 +11,9 @@ export function createAntigravityCliRpc(cli) {
         case 'status': return { ok: true, value: await cli.status() }
         case 'latest': return { ok: true, value: await cli.latest({ force: payload?.force === true }) }
         case 'install':
-          // Installation continues on the host while the settings page polls status.
-          void cli.install()
+        case 'update':
+          // Both actions continue on the host while the settings page polls status.
+          void cli[method]()
           return { ok: true, value: await cli.status() }
         default: return failure('antigravity-cli/unknown-method', 'Unknown Antigravity CLI method')
       }

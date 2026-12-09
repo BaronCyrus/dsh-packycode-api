@@ -33,6 +33,7 @@ async function fixture(t, overrides = {}) {
   const manager = createAntigravityCliManager({
     home, env, fetchImpl, platform: process.platform, arch: 'x64', musl: false,
     versionOf: async path => (await readFile(path, 'utf8')).trim() || undefined,
+    execUpdate: overrides.execUpdate,
   })
   const target = antigravityInstallPath({ home, env })
   t.after(async () => { await manager.close(); await rm(home, { recursive: true, force: true }) })
@@ -72,13 +73,112 @@ test('status is local; a single shared install verifies the binary and exposes i
 
 test('the CLI channel only serves management methods and keeps unexpected host errors private', async () => {
   const fail = () => { throw new Error('private fixture detail') }
-  const rpc = createAntigravityCliRpc({ status: fail, latest: fail, install: fail })
-  for (const method of ['status', 'latest', 'install']) {
+  const rpc = createAntigravityCliRpc({ status: fail, latest: fail, install: fail, update: fail })
+  for (const method of ['status', 'latest', 'install', 'update']) {
     const reply = await rpc(method)
     assert.deepEqual(reply, { ok: false, error: { code: 'antigravity-cli/request-failed', message: 'Antigravity CLI management request failed', details: {} } })
   }
   for (const method of ['keys/add', 'hosts/update', 'close', '__proto__']) {
     assert.equal((await rpc(method)).error.code, 'antigravity-cli/unknown-method')
+  }
+})
+
+test('update runs the detected agy on the host and verifies the result through the same channel', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers()
+  const commands = []
+  const f = await fixture(t, { execUpdate: async (binary, args, options) => {
+    commands.push({ binary, args, options })
+    await writeFile(binary, '')
+    started.resolve()
+    await finish.promise
+    await writeFile(binary, version)
+  } })
+  const bin = join(f.home, 'custom bin')
+  f.env.PATH = bin
+  const binary = join(bin, basename(f.target))
+  await mkdir(bin)
+  await writeFile(binary, '1.5.9')
+  const rpc = createAntigravityCliRpc(f.manager)
+  const reply = await rpc('update', { path: f.target, args: ['install'], url: 'ignored' })
+  const job = f.manager.update()
+  try {
+    assert.deepEqual(reply.value.install, { state: 'running', action: 'update' })
+    await Promise.race([started.promise, job.then(() => assert.fail('The updater did not start'))])
+    assert.equal((await f.manager.status()).version, '1.5.9', 'polls do not probe a binary being replaced')
+    assert.equal(f.manager.install(), job)
+    assert.equal(f.manager.update(), job)
+  } finally { finish.resolve() }
+  await job
+  assert.equal(commands.length, 1)
+  const [{ binary: command, args, options }] = commands
+  assert.equal(command, binary)
+  assert.deepEqual(args, ['update'])
+  assert.equal(options.env.HOME, options.cwd)
+  assert.ok(options.cwd.startsWith(join(f.home, '.dsh')))
+  assert.ok(!Object.keys(options.env).some(key => /API_KEY|TOKEN/iu.test(key)))
+  assert.ok(options.signal instanceof AbortSignal && options.timeout > 0)
+  assert.deepEqual((await rpc('status')).value, {
+    installed: true, supported: true, path: binary, version,
+    install: { state: 'succeeded', action: 'update', from: '1.5.9', to: version },
+  })
+  await assert.rejects(access(f.target), { code: 'ENOENT' })
+})
+
+test('update requires a readable installation and a newer official release', async t => {
+  let commands = 0
+  const f = await fixture(t, { execUpdate: async () => { commands++ } })
+  await f.manager.update()
+  assert.equal((await f.manager.status()).install.code, 'not-installed')
+  await mkdir(dirname(f.target), { recursive: true })
+  await writeFile(f.target, '')
+  await f.manager.update()
+  assert.equal((await f.manager.status()).install.code, 'existing')
+  assert.deepEqual(f.calls, [])
+  for (const current of [version, version + '+local', '1.10.0']) {
+    await writeFile(f.target, current)
+    await f.manager.update()
+    assert.deepEqual((await f.manager.status()).install, { state: 'succeeded', action: 'update', from: current, to: current })
+    assert.equal(await readFile(f.target, 'utf8'), current)
+  }
+  assert.equal(commands, 0)
+})
+
+test('an update can be retried after a command failure, unchanged version or unverified executable', async t => {
+  let attempt = 0
+  const f = await fixture(t, { execUpdate: async binary => {
+    attempt++
+    if (attempt === 1) throw new Error('private updater output')
+    if (attempt === 2) return
+    await writeFile(binary, attempt === 3 ? '' : version)
+  } })
+  await mkdir(dirname(f.target), { recursive: true })
+  await writeFile(f.target, '1.5.9')
+  for (const code of ['failed', 'not-updated', 'update-unverified']) {
+    await f.manager.update()
+    const result = await f.manager.status()
+    assert.deepEqual(result.install, { state: 'failed', action: 'update', code })
+    assert.equal(result.version, code === 'update-unverified' ? undefined : '1.5.9')
+  }
+  await writeFile(f.target, '1.5.9')
+  await f.manager.update()
+  assert.equal((await f.manager.status()).version, version)
+  assert.equal((await f.manager.status()).install.state, 'succeeded')
+})
+
+test('native updater diagnostics expose only a classified failure to settings', async t => {
+  let failure
+  const f = await fixture(t, { execUpdate: async () => { throw failure } })
+  await mkdir(dirname(f.target), { recursive: true })
+  await writeFile(f.target, '1.5.9')
+  const rpc = createAntigravityCliRpc(f.manager)
+  for (const [properties, code] of [
+    [{ killed: true }, 'timeout'],
+    [{ stderr: 'Network failure downloading release package: private host detail' }, 'network'],
+    [{ code: 'EACCES' }, 'permission'],
+  ]) {
+    failure = Object.assign(new Error('private fixture detail'), properties)
+    await f.manager.update()
+    assert.deepEqual((await rpc('status')).value.install, { state: 'failed', action: 'update', code })
   }
 })
 

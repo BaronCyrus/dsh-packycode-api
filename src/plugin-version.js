@@ -26,9 +26,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createCachedRead } from './cached-read.js'
-import { parseSemver } from './semver.js'
+import { compareSemver, parseSemver } from './semver.js'
 
-export { parseSemver } from './semver.js'
+export { compareSemver, parseSemver } from './semver.js'
 import { ambientFetch, boundedFetch } from './request.js'
 
 export { ambientFetch, waitForSharedRequest } from './request.js'
@@ -104,20 +104,6 @@ export function installFailure(output) {
   const unreachable = lines.find(line => UNREACHABLE.test(line))
   if (unreachable !== undefined) return { reason: 'unreachable', ...registryHost(unreachable) }
   return undefined
-}
-
-/** Compare two versions: -1/0/1, or undefined when either side is not semver. */
-export function compareSemver(a, b) {
-  const left = parseSemver(a)
-  const right = parseSemver(b)
-  if (left === undefined || right === undefined) return undefined
-  for (const key of ['major', 'minor', 'patch']) {
-    if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1
-  }
-  if (left.pre === right.pre) return 0
-  if (left.pre === undefined) return 1
-  if (right.pre === undefined) return -1
-  return left.pre < right.pre ? -1 : 1
 }
 
 /**

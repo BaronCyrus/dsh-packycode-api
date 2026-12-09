@@ -13,6 +13,7 @@ import * as react from 'react'
 import communityQr from '../docs/assets/qq-group.jpeg'
 import { ANTIGRAVITY_CLI_CHANNEL } from './antigravity-cli-rpc.js'
 import { ANTIGRAVITY_MODELS, GEMINI_GROUP } from './antigravity-models.js'
+import { compareSemver } from './semver.js'
 import { en, zh } from './client-copy.js'
 import { STYLE } from './client-style.js'
 import { installImagePresentation, PackyCodeImagesCard, PackyCodeImageShortcut } from './client-images.jsx'
@@ -1024,7 +1025,7 @@ function AntigravityCliCard({ rpc, t }) {
       throw new Error(t(failure?.code === 'antigravity-cli/request-failed' ? 'agyHostFailed' : 'agyHostUnavailable'))
     }
   }, [hostCall, t])
-  const { cli, checking, running, error, check, install } = useCliControls(call)
+  const { cli, checking, running, error, check, install, update } = useCliControls(call)
   const [latest, setLatest] = react.useState()
   const revision = react.useRef(0)
   const readLatest = react.useCallback(async (force = false) => {
@@ -1032,7 +1033,9 @@ function AntigravityCliCard({ rpc, t }) {
     try {
       const value = await call('latest', { force })
       if (id === revision.current) setLatest(value.version)
-    } catch { /* Local version and installation remain available offline. */ }
+    } catch {
+      if (id === revision.current) setLatest(undefined)
+    }
   }, [call])
   react.useEffect(() => {
     void readLatest()
@@ -1043,8 +1046,14 @@ function AntigravityCliCard({ rpc, t }) {
     network: 'agyNetwork', manifest: 'agyInvalidRelease', integrity: 'agyInvalidRelease',
     archive: 'agyArchive', version: 'agyVersionFailed', existing: 'agyVersionUnread',
     permission: 'agyPermission', space: 'agySpace', unsupported: 'agyUnsupported',
+    timeout: 'agyUpdateTimeout',
+    'not-installed': 'cliUpdateNotInstalled', 'not-updated': 'agyNotUpdated', 'update-unverified': 'agyUpdateUnverified',
   }
-  const failed = cli?.install?.state === 'failed'
+  const result = cli?.install
+  const isUpdate = result?.action === 'update'
+  const updateRunning = isUpdate && result.state === 'running'
+  const updateAvailable = cli?.installed && cli.supported !== false && compareSemver(cli.version, latest) === -1
+  const failed = result?.state === 'failed'
   return (
     <Card title="Antigravity CLI" aside={<Button disabled={checking || running} onClick={refresh}>{checking ? t('refreshing') : t('cliRecheck')}</Button>}>
       <p className="pkc-note">{t('agyIntro')}</p>
@@ -1057,13 +1066,21 @@ function AntigravityCliCard({ rpc, t }) {
           {latest && latest !== cli.version && <span className="pkc-meta">{fill(t('agyAvailableVersion'), { version: latest })}</span>}
         </div>
         {cli.path && <div className="pkc-meta">{t('cliPath')} <span className="pkc-mono">{cli.path}</span></div>}
-        {cli.installed && !cli.version && <p className="pkc-error" role="alert">{t('agyVersionUnread')}</p>}
-        {!cli.installed && cli.supported !== false && <div className="pkc-actions">
+        {cli.installed && !cli.version && !updateRunning && !failed && <p className="pkc-error" role="alert">{t('agyVersionUnread')}</p>}
+        {!cli.installed && cli.supported !== false && !updateRunning && <div className="pkc-actions">
           <Button variant="primary" size="md" disabled={running || checking} onClick={install}>{running ? t('cliInstalling') : t('agyInstall')}</Button>
         </div>}
+        {(updateAvailable || updateRunning) && <div className="pkc-actions">
+          <Button size="md" disabled={running || checking} onClick={update}>{running ? t('cliUpdating') : t('agyUpdate')}</Button>
+        </div>}
         {!cli.installed && cli.supported === false && <p className="pkc-note">{t('agyUnsupported')}</p>}
-        {cli.install?.state === 'succeeded' && cli.version && <p className="pkc-note" role="status">{t('cliInstallSucceeded')}</p>}
-        {failed && !cli.version && <p className="pkc-error" role="alert">{t(failures[cli.install.code] ?? 'cliInstallFailed')}</p>}
+        {result?.state === 'succeeded' && !isUpdate && cli.version && <p className="pkc-note" role="status">{t('cliInstallSucceeded')}</p>}
+        {result?.state === 'succeeded' && isUpdate && cli.version && result.to === cli.version && <p className="pkc-note" role="status">
+          {fill(t(result.from === result.to ? 'agyAlreadyCurrent' : 'cliUpdateSucceeded'), { version: result.to })}
+        </p>}
+        {failed && (isUpdate || !cli.version) && <p className="pkc-error" role="alert">
+          {t(failures[result.code] ?? (isUpdate ? 'agyUpdateFailed' : 'cliInstallFailed'))}
+        </p>}
       </>}
       {error && <p className="pkc-error" role="alert">{error}</p>}
       <a className="pkc-link" href="https://antigravity.google/docs/cli/tutorial/" target="_blank" rel="noopener noreferrer">{t('agyInstallGuide')}</a>

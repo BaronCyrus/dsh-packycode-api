@@ -162,8 +162,10 @@ for (const host of hosts) {
     }
     await check()
     assert.equal((await env.request()).status, 405, 'PackyCode RPC has not been mounted')
-    assert.equal((await env.request('install', { ...cli, cookie: false })).status, 401)
-    assert.equal((await env.request('install', { ...cli, headers: { origin: 'http://evil.invalid' } })).status, 403)
+    for (const method of ['install', 'update']) {
+      assert.equal((await env.request(method, { ...cli, cookie: false })).status, 401)
+      assert.equal((await env.request(method, { ...cli, headers: { origin: 'http://evil.invalid' } })).status, 403)
+    }
     await env.addModels()
     assert.equal((await env.request()).status, 200)
     const legacy = await env.request('antigravity-cli/status')

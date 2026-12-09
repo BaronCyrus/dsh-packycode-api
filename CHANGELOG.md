@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.11
+
+- The Antigravity CLI settings card offers **Update Antigravity CLI** when Google's release is newer than the installed version. The button runs the detected executable's `update` command on the DSH host, including before a PackyCode key is added.
+- The card checks the version at the original path before reporting success. A failed update can be retried from the same card.
+
 ## 1.6.10
 
 - Gemini can continue a DSH goal after context compaction. Antigravity receives the user's objective and the previous checkpoint as quoted history. Earlier requests with completed replies remain in that history when a session resumes.

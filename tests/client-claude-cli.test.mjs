@@ -76,6 +76,8 @@ async function page(t, cli, { agy = {}, packyAvailable = true } = {}) {
   const finish = next => { current = { ...current, ...next } }
   return {
     root, calls, timers, card, finish,
+    agyCard: () => root.root.findAllByType('section')
+      .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI')),
     radios: () => card().findAll(node => node.props.role === 'radio'),
     button: label => card().find(node => node.type === 'button' && text(node) === label),
     chips: () => root.root.findAll(node => node.type === 'span' && typeof node.props.className === 'string' && node.props.className.includes('pkc-chip')).map(node => [text(node), node.props.title]),
@@ -212,8 +214,7 @@ test('Antigravity Settings uses its own channel to install and poll while the Pa
     latest: () => ({ version: '1.5.25' }),
     install: () => (state = { installed: false, install: { state: 'running' } }),
   } })
-  const card = () => view.root.root.findAllByType('section')
-    .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
+  const card = view.agyCard
   assert.ok(card() && text(card()).includes('官方版本 1.5.25'))
   const install = card().findAllByType('button').find(button => text(button) === '安装 Antigravity CLI')
   assert.ok(install)
@@ -236,8 +237,7 @@ test('Antigravity CLI Settings reads the local version on first open and refresh
     status: () => ({ installed: true, version, path: '/home/user/.local/bin/agy', install: { state: 'idle' } }),
     latest: () => ({}),
   } })
-  const card = () => view.root.root.findAllByType('section')
-    .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
+  const card = view.agyCard
   assert.ok(card() && text(card()).includes(version))
   version = '1.5.26'
   const refresh = card().findAllByType('button').find(button => text(button) === zh.cliRecheck)
@@ -249,9 +249,57 @@ test('Antigravity CLI Settings reads the local version on first open and refresh
 
 test('a host missing CLI management shows a host-specific explanation and the official guide', async t => {
   const view = await page(t, INSTALLED)
-  const card = view.root.root.findAllByType('section')
-    .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI'))
+  const card = view.agyCard()
   assert.equal(text(card.find(node => node.props.role === 'alert')), zh.agyHostUnavailable)
   assert.ok(card.findByType('a').props.href.startsWith('https://antigravity.google/'))
   assert.ok(!view.calls.some(([ch, method]) => ch === '/packycode-api' && method.startsWith('antigravity-cli/')))
+})
+
+test('the Antigravity card updates without a PackyCode key, reports a failed attempt and polls a retry', async t => {
+  const from = '1.5.9', to = '1.5.27'
+  let state = { installed: true, version: from, supported: true, path: '/bin/agy', install: { state: 'idle' } }
+  const view = await page(t, INSTALLED, { packyAvailable: false, agy: {
+    status: () => state,
+    latest: () => ({ version: to }),
+    update: () => (state = { ...state, install: { action: 'update', state: 'running' } }),
+  } })
+  const button = label => view.agyCard().findAllByType('button').find(b => text(b) === label)
+  const poll = () => act(async () => view.timers.findLast(timer => timer.ms === 2_000).fn())
+  assert.ok(text(view.agyCard()).includes('官方版本 ' + to))
+  assert.ok(!view.calls.some(([, method]) => method === 'update'))
+  await act(async () => button(zh.agyUpdate).props.onClick())
+  assert.equal(button(zh.cliUpdating).props.disabled, true)
+  assert.equal(button(zh.cliRecheck).props.disabled, true)
+  state = { ...state, install: { action: 'update', state: 'failed', code: 'not-updated' } }
+  await poll()
+  assert.equal(text(view.agyCard().findByProps({ role: 'alert' })), zh.agyNotUpdated)
+  assert.equal(button(zh.agyUpdate).props.disabled, false)
+  await act(async () => button(zh.agyUpdate).props.onClick())
+  state = { ...state, version: to, install: { action: 'update', state: 'succeeded', from, to } }
+  await poll()
+  assert.ok(text(view.agyCard()).includes('已更新到 ' + to + '。'))
+  assert.equal(button(zh.agyUpdate), undefined)
+  const mutations = view.calls.filter(([, method]) => ['install', 'update'].includes(method))
+  assert.deepEqual(JSON.parse(JSON.stringify(mutations)), [['/antigravity-cli', 'update', {}], ['/antigravity-cli', 'update', {}]])
+})
+
+test('Antigravity only offers an update for an installed, supported CLI strictly behind a known release', async t => {
+  let local = { installed: true, supported: true, version: '1.5.27' }, latest = '1.5.27'
+  const view = await page(t, INSTALLED, { agy: {
+    status: () => ({ ...local, install: { state: 'idle' } }),
+    latest: () => ({ version: latest }),
+  } })
+  const visible = () => view.agyCard().findAllByType('button').some(b => text(b) === zh.agyUpdate)
+  assert.equal(visible(), false)
+  for (const [installed, supported, version, official] of [
+    [true, true, '1.10.0', '1.5.27'], [true, true, '1.5.27+local', '1.5.27'],
+    [true, true, '1.5.9', undefined], [true, true, undefined, '1.5.27'],
+    [false, true, undefined, '1.5.27'], [true, false, '1.5.9', '1.5.27'],
+  ]) {
+    local = { installed, supported, version }
+    latest = official
+    const refresh = view.agyCard().findAllByType('button').find(b => text(b) === zh.cliRecheck)
+    await act(async () => refresh.props.onClick())
+    assert.equal(visible(), false)
+  }
 })

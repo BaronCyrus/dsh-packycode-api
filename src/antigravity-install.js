@@ -1,9 +1,9 @@
-/** Host-only installation of the official agy release used by the ACP route. */
+/** Host-side installation and update of the official agy used by the ACP route. */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -11,14 +11,14 @@ import { promisify } from 'node:util'
 
 import { antigravityInstallPath, isolatedAntigravityEnvironment, locateAntigravity } from './antigravity-binary.js'
 import { createCachedRead } from './cached-read.js'
-import { parseSemver } from './semver.js'
+import { compareSemver, parseSemver } from './semver.js'
 import { ambientFetch, boundedFetch } from './request.js'
 
 const run = promisify(execFile)
 // The manifest service and archive member used by Google's official install.sh / install.ps1.
 const MANIFEST_ROOT = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/'
 const PAYLOAD_ROOT = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/'
-const releaseError = code => Object.assign(new Error('Antigravity installation failed'), { installCode: code })
+const releaseError = code => Object.assign(new Error('Antigravity CLI management failed'), { installCode: code })
 const versionString = value => typeof value === 'string' && value.length <= 80 && parseSemver(value) ? value.trim() : undefined
 
 export function antigravityPlatform(platform, arch, musl) {
@@ -48,12 +48,14 @@ function failureCode(error) {
   if (error?.installCode) return error.installCode
   if (['EACCES', 'EPERM', 'EROFS'].includes(error?.code)) return 'permission'
   if (error?.code === 'ENOSPC') return 'space'
+  if (error?.killed) return 'timeout'
+  if (/network failure|TLS handshake timeout/iu.test(error?.stderr ?? '')) return 'network'
   return 'failed'
 }
 
 export function createAntigravityCliManager({
-  platform = process.platform, arch = process.arch, home, env = process.env, musl,
-  fetchImpl = ambientFetch, versionOf = readVersion,
+  platform = process.platform, arch = process.arch, home = homedir(), env = process.env, musl,
+  fetchImpl = ambientFetch, versionOf = readVersion, execUpdate = run,
 } = {}) {
   const location = { platform, home, env }
   const target = antigravityInstallPath(location)
@@ -61,6 +63,7 @@ export function createAntigravityCliManager({
   const lifetime = new AbortController()
   const { signal } = lifetime
   let job
+  let updateDetection
   let state = { state: 'idle' }
 
   const fetchRelease = async (url, timeoutMs) => {
@@ -141,25 +144,52 @@ export function createAntigravityCliManager({
     }
   }
 
+  const update = async () => {
+    // Polls share the original detection while agy is replacing its executable.
+    updateDetection = detect()
+    const before = await updateDetection
+    if (!before.installed) throw releaseError('not-installed')
+    if (!before.version) throw releaseError('existing')
+    const { version: latest } = await manifest.read({ signal })
+    if (compareSemver(before.version, latest) !== -1) return { from: before.version, to: before.version }
+
+    // All DSH profiles share agy's updater lock, isolated from login and conversation settings.
+    const directory = join(home, '.dsh', 'packycode-agy-updater')
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    await execUpdate(before.path, ['update'], {
+      cwd: directory, env: isolatedAntigravityEnvironment(directory), windowsHide: true,
+      timeout: 10 * 60_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, signal,
+    })
+    const after = await detect()
+    if (after.path !== before.path || !after.version) throw releaseError('update-unverified')
+    if (compareSemver(after.version, latest) === -1) throw releaseError('not-updated')
+    return { from: before.version, to: after.version }
+  }
+
+  const start = (operation, details = {}) => {
+    if (job) return job
+    state = { state: 'running', ...details }
+    job = operation().then(result => {
+      state = { state: 'succeeded', ...details, ...result }
+    }, error => {
+      manifest.invalidate()
+      state = { state: 'failed', ...details, code: failureCode(error) }
+    }).finally(() => { job = undefined; updateDetection = undefined })
+    return job
+  }
+
   return {
     async status() {
       const before = state
-      let local = await detect()
-      if (!local.installed && before !== state && state.state === 'succeeded') local = await detect()
+      let local = await (before.state === 'running' && updateDetection ? updateDetection : detect())
+      if (before !== state && state.state !== 'running') local = await detect()
       return { ...local, supported, install: { ...state } }
     },
     async latest({ force = false } = {}) {
       try { return { version: (await manifest.read({ force, signal })).version } } catch { return {} }
     },
-    install() {
-      if (job) return job
-      state = { state: 'running' }
-      job = install().then(() => { state = { state: 'succeeded' } }, error => {
-        manifest.invalidate()
-        state = { state: 'failed', code: failureCode(error) }
-      }).finally(() => { job = undefined })
-      return job
-    },
+    install: () => start(install),
+    update: () => start(update, { action: 'update' }),
     close() { lifetime.abort(); return job },
   }
 }
