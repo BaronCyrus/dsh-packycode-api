@@ -50,6 +50,29 @@ test('the real adapter advertises the route under its display name', async () =>
   assert.ok(reads.length <= 1, `listing read the credential ${reads.length} times`)
 })
 
+test('the resolved profile supplies the image budget and both versions of the per-image cap', () => {
+  const { profile } = route()
+  // The adapter skips defaults on an already resolved profile. Without the
+  // divisor, DSH 0.3 passes NaN to the attachment service.
+  assert.equal(profile.maxRequestImageBytes, 20 * 1024 * 1024)
+  assert.equal(profile.requestImageBudgetCount, 20)
+  assert.equal(profile.requestImageMaxBytes, 1024 * 1024)
+  assert.equal(profile.maxImageBytes, 1024 * 1024)
+})
+
+test('DSH 0.2 returns a 1 MiB image limit for every catalog model', () => {
+  const { adapter } = route()
+  for (const model of PACKYCODE_MODEL_IDS) {
+    const target = adapter.imageRequestTarget(PROVIDER, model, {
+      attachmentId: 'fixture-not-a-real-attachment',
+      mediaType: 'image/png',
+      width: 1600,
+      height: 900,
+    })
+    assert.equal(target.maxBytes, 1024 * 1024, model)
+  }
+})
+
 test('without a usable key the route lists no models instead of failing, where DSH lists only with a key', async () => {
   // DSH 0.2.1 resolves the key before it lists and shows nothing without one;
   // DSH 0.2.0 lists the catalog regardless.

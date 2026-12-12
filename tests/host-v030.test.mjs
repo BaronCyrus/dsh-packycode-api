@@ -68,7 +68,17 @@ async function send(prepared, content = []) {
   assert.fail('no terminal event')
 }
 
-test('DSH 0.3.0-rc.1 lists the catalog and passes a finite image budget to the attachment service', async t => {
+test('DSH 0.3.0-rc.1 budgets 768 KiB per image for every catalog model', async t => {
+  const { adapter } = await route(t)
+  const { attachment } = createVisionFixture('red').block
+  for (const model of plugin.PACKYCODE_MODEL_IDS) {
+    const target = adapter.imageRequestTarget('packycode', model, attachment)
+    assert.equal(target.maxImageBytes, 768 * 1024, model)
+    assert.equal(target.imageTargetBytes, target.maxImageBytes, model)
+  }
+})
+
+test('DSH 0.3.0-rc.1 lists the catalog and passes the resolved image budget to the attachment service', async t => {
   const image = createVisionFixture('red')
   const targets = []
   const { adapter, llm } = await route(t, { attachments: {
@@ -79,8 +89,6 @@ test('DSH 0.3.0-rc.1 lists the catalog and passes a finite image budget to the a
   } })
   assert.deepEqual((await llm.listModels('packycode')).map(m => m.id), [...plugin.PACKYCODE_MODEL_IDS])
   const target = adapter.imageRequestTarget('packycode', 'deepseek-flash', image.block.attachment)
-  assert.equal(target.maxImageBytes, 768 * 1024)
-  assert.equal(target.imageTargetBytes, target.maxImageBytes)
   const prepared = await llm.prepareCall({ provider: 'packycode', model: 'deepseek-flash', reasoningEffort: 'off' })
   t.mock.method(globalThis, 'fetch', async () => responsesStream())
   assert.equal((await send(prepared, [image.block])).kind, 'stop')
