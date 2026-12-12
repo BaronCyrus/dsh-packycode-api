@@ -5,6 +5,7 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { HostConnectionService, serverResponseSchema } from '@deepseek-ai/dsh-client-connection'
 import { Context as Context020, HostConnectionService as Connection020, serverResponseSchema as response020 } from 'packycode-host-v020-fixture'
+import * as rc from 'packycode-host-v030-fixture'
 
 import * as packycode from '../src/index.js'
 import { fakeCredentials, stubClaudeLatest } from './helpers.mjs'
@@ -12,6 +13,7 @@ import { fakeCredentials, stubClaudeLatest } from './helpers.mjs'
 const hosts = [
   { name: 'DSH 0.2.0-rc.2', Context: Context020, Connection: Connection020, responseSchema: response020 },
   { name: 'DSH 0.2.1-rc.2', Context, Connection: HostConnectionService, responseSchema: serverResponseSchema },
+  { name: 'DSH 0.3.0-rc.1', Context: rc.Context, Connection: rc.HostConnectionService, responseSchema: rc.serverResponseSchema, Authentication: rc.ConnectionAuthentication },
 ]
 const COOKIE = 'fixture-session=authenticated'
 
@@ -22,7 +24,7 @@ const COOKIE = 'fixture-session=authenticated'
  * Services live in sibling fibers, as they do in Loader: providing webServer
  * on the root would accidentally authorize reads without an inject.
  */
-async function runningHost(t, { Context, Connection }, { withWebServer = true, withModels = true } = {}) {
+async function runningHost(t, { Context, Connection, Authentication }, { withWebServer = true, withModels = true } = {}) {
   // The settings routes make one network request, npm's newest Claude Code
   // release for the CLI card; answered here, no request below waits on npm.
   const refused = stubClaudeLatest(t)
@@ -41,21 +43,34 @@ async function runningHost(t, { Context, Connection }, { withWebServer = true, w
     owner.provide('webServer', {
       register(route) {
         assert.equal(routes.has(route.path), false, `duplicate route ${route.path}`)
+        if (Authentication) assert.equal(route.auth, 'required')
         routes.set(route.path, route)
         return () => { routes.delete(route.path) }
       },
     })
   } }
   let webFiber = withWebServer ? await ctx.plugin(webPlugin) : undefined
-  const connectionFiber = await ctx.plugin({ name: 'existing-connection', inject: ['credentials'], apply(owner) {
+  // In 0.3 WebServer admits a Peer through Connection before calling the channel.
+  let connection
+  if (Authentication) await ctx.plugin({ name: 'existing-auth', apply(owner) { new Authentication(owner) } })
+  const connectionFiber = await ctx.plugin({ name: 'existing-connection', inject: Authentication ? ['connection.authentication'] : ['credentials'], apply(owner) {
     connectionStarts += 1
+    if (Authentication) {
+      connection = new Connection(owner, [])
+      owner['connection.authentication'].register({
+        authenticate: request => request.headers.cookie === COOKIE ? connection.browserPeer : undefined,
+      })
+      return
+    }
     // DSH 0.2.1 also asks browser auth for an API-token peer; this host has none.
     new Connection(owner, [], { isAuthenticated: request => request.headers.cookie === COOKIE, authenticateApi: () => undefined })
   } })
   const server = createServer((req, res) => {
     const route = [...routes.values()].find(route => req.url.startsWith(`${route.path}/`))
     if (route === undefined) { res.writeHead(req.method === 'POST' ? 405 : 404); res.end(); return }
-    Promise.resolve(route.handler(req, res)).catch(() => { res.writeHead(500); res.end() })
+    const admission = connection?.admit(req)
+    if (admission?.rejection) { res.writeHead(admission.rejection); res.end(); return }
+    Promise.resolve(route.handler(req, res, admission?.peer)).catch(() => { res.writeHead(500); res.end() })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(async () => {

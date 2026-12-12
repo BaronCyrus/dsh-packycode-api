@@ -236,6 +236,23 @@ function desktopContext({ planActive = false } = {}) {
   return { ctx, seen, agent, tools, state, emit, run, turnStart: () => emit('session/event', session, { type: 'turn/start', data: { turn: 1 } }), turnEnd: () => emit('session/event', session, { type: 'turn/end', data: { turn: 1 } }) }
 }
 
+test('the session model API decides the turn before the legacy projection or agent defaults', async t => {
+  const desktop = desktopContext()
+  apply(desktop.ctx, { claudeCliPath: FAKE_CLI })
+  t.after(async () => { for (const dispose of desktop.seen.disposers) await dispose() })
+  // Both the legacy projection and agent defaults disagree with the new pick.
+  let model = 'gpt-6.2-sol'
+  desktop.agent.model = { current: () => ({ provider: 'packycode', model }) }
+  desktop.turnStart()
+  assert.equal(desktop.tools.has('claude_code'), false)
+  desktop.turnEnd()
+  desktop.state.model = 'gpt-6.2-sol'
+  model = 'claude-opus-5-5'
+  desktop.turnStart()
+  assert.ok(desktop.tools.has('claude_code'))
+  desktop.turnEnd()
+})
+
 test('a session switched to Claude in the picker gets the mirror tool at turn start, with plan mode from its preset', async t => {
   const log = await fakeCli(t, [{ blocks: [{ type: 'text', text: '先规划。' }] }])
   scriptedGateway(t, { [CC_KEY]: ['cc'] })

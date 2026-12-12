@@ -13,10 +13,14 @@ import { ANTIGRAVITY_MODELS, GEMINI_TITLE, isAntigravityModel } from './antigrav
 import { isClaudeModel } from './claude-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
 import { DEFAULT_REASONING_LEVEL, DISPLAY_NAME, PLUGIN_ID, PROVIDER } from './constants.js'
-import { classifyUpstreamServerError, classifyUpstreamStreamInterruption, classifyTestMessagePolicy, TEST_MESSAGE_POLICY_CODE } from './failures.js'
+import {
+  classifyTestMessagePolicy, classifyUpstreamServerError, classifyUpstreamStreamInterruption,
+  INVALID_KEY_FAILURE, QUOTA_FAILURE, TEST_MESSAGE_POLICY_CODE,
+} from './failures.js'
 import { createPackyCodeProvider, guardKeyRotation } from './provider.js'
 import { currentRequest, withRequestContext } from './request-context.js'
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, readRouteSettings } from './route-settings.js'
+import { redactSecrets } from './secret-redactor.js'
 import { clarifyWorkingDirectory } from './working-directory.js'
 
 /**
@@ -28,7 +32,14 @@ const REQUEST_LIMITS = Object.freeze({
   streamIdleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   maxRequestImageBytes: 20 * 1024 * 1024,
   requestImagePixelBudget: 2048 * 2048,
+  // We construct the resolved profile directly. 0.2 reads requestImageMaxBytes,
+  // 0.3 divides the base64 budget by requestImageBudgetCount before applying
+  // maxImageBytes. Omitting the divisor gives the attachment service NaN.
   requestImageMaxBytes: 1024 * 1024,
+  maxImageBytes: 1024 * 1024,
+  requestImageBudgetCount: 20,
+  maxRequestImages: 50,
+  imageOffloadCountQuantum: 10,
 })
 
 /** Models that use a smaller model from the same family for session titles. */
@@ -75,15 +86,20 @@ export function withoutReviewTemperature(options) {
 }
 
 /** Preserve policy refusals and retryable upstream stream/server errors as distinct categories. */
-async function* classifyRouteFailures(stream) {
+async function* classifyRouteFailures(stream, failureCodes) {
   for await (const chunk of stream) {
     const failure = chunk.type === 'finish' && chunk.reason?.kind === 'error' ? chunk.reason.failure : undefined
-    const code = classifyTestMessagePolicy(failure?.message)
-      ? TEST_MESSAGE_POLICY_CODE
-      : failure?.code === 'PI_AI_ERROR' && classifyUpstreamStreamInterruption(failure.message)
-        ? 'TRANSPORT'
-        : failure?.code === 'PI_AI_ERROR' && classifyUpstreamServerError(failure.message) ? 'SERVER' : undefined
-    yield code === undefined ? chunk : { ...chunk, reason: { ...chunk.reason, failure: { ...failure, code } } }
+    if (!failure) {
+      yield chunk
+      continue
+    }
+    let code = failureCodes.get(failure.message)
+    if (classifyTestMessagePolicy(failure.message)) code = TEST_MESSAGE_POLICY_CODE
+    else if (code === undefined && failure.code === 'PI_AI_ERROR') {
+      if (classifyUpstreamStreamInterruption(failure.message)) code = 'TRANSPORT'
+      else if (classifyUpstreamServerError(failure.message)) code = 'SERVER'
+    }
+    yield code === undefined || code === failure.code ? chunk : { ...chunk, reason: { ...chunk.reason, failure: { ...failure, code } } }
   }
 }
 
@@ -208,12 +224,25 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     // Gemini's group check and choice happen in resolveApiKey before agy starts.
     if (typeof withId?.apiKey !== 'string' || isAntigravityModel(model?.id)) return withId
     const key = keys.forRequest(model?.id, withId.apiKey)
+    // DSH 0.3 copies response headers such as x-request-id into persisted
+    // failures. Protect the actual selected key if the gateway echoes it.
+    if (typeof withId.onResponse === 'function') return {
+      ...withId,
+      apiKey: key,
+      onResponse(response, selectedModel) {
+        const headers = Object.fromEntries(Object.entries(response.headers).map(([name, value]) => [name, redactSecrets(value, [key])]))
+        return withId.onResponse({ ...response, headers }, selectedModel)
+      },
+    }
     return key === withId.apiKey ? withId : { ...withId, apiKey: key }
   }
   const guarded = method => (model, context, options) => {
     const routed = requestOptions(model, options)
     const stream = raw[method](model, context, routed)
-    return guardKeyRotation(stream, { key: routed?.apiKey, onKeyFailure: keys.onKeyFailure })
+    return guardKeyRotation(stream, {
+      key: routed?.apiKey, onKeyFailure: keys.onKeyFailure,
+      onClassifiedFailure: currentRequest()?.onClassifiedFailure,
+    })
   }
   const provider = Object.freeze({ ...raw, stream: guarded('stream'), streamSimple: guarded('streamSimple') })
   let cachedSettings
@@ -243,7 +272,14 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       ? options.messages.findLast(message => message?.role === 'user' && message.source?.kind === 'compact-checkpoint')?.source.compactionId
       : undefined
     const officialGeminiReview = gemini && (!options.purpose || options.purpose === 'auto-review') && isOfficialReviewRequest(options)
+    // From DSH 0.3 the adapter prioritizes the HTTP status over a rewritten
+    // message. Carry this stream's own decisions across that conversion,
+    // keeping the response status, retry delay and request ID intact.
+    const failureCodes = new Map()
     const context = {
+      onClassifiedFailure(message, kind) {
+        failureCodes.set(message, kind === QUOTA_FAILURE ? QUOTA_EXCEEDED_CODE : kind === INVALID_KEY_FAILURE ? 'AUTH' : 'PI_AI_ERROR')
+      },
       model: options.model,
       ...(gemini ? { messages: options.messages, reviewTool: Array.isArray(options.tools) && options.tools.some(tool => tool?.name === GEMINI_REVIEW_TOOL) } : {}),
       ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
@@ -257,7 +293,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     // its requested effort through the adapter, which validates it against the catalog.
     const routed = gemini && options.purpose !== 'session-title' && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
       ? { ...clarified, reasoningEffort: gemini.defaultEffort } : clarified
-    return classifyRouteFailures(withRequestContext(context, send(routed)))
+    return classifyRouteFailures(withRequestContext(context, send(routed)), failureCodes)
   }
 
   function geminiModelInfo(info) {

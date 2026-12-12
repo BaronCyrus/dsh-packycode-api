@@ -118,10 +118,11 @@ export function createPackyCodeProvider({ claudeCli, antigravity = createAntigra
  * thrown failure is only attributed to the key when no chunk arrived: a stream
  * that broke mid-answer had already been accepted by the gateway.
  * @param stream - the pi-ai event stream.
- * @param options - the request's key plus the failure sink.
+ * @param options - the request's key, the key failure sink and an optional
+ *   callback for the route to recognize a rewritten terminal failure.
  * @returns the same stream, with key-level failures classified and rewritten.
  */
-export function guardKeyRotation(stream, { onKeyFailure, key } = {}) {
+export function guardKeyRotation(stream, { onKeyFailure, onClassifiedFailure, key } = {}) {
   if (stream === null || typeof stream !== 'object') return stream
   let observed = false
 
@@ -141,11 +142,12 @@ export function guardKeyRotation(stream, { onKeyFailure, key } = {}) {
       const carrier = value[carrierKey]
       if (carrier === null || typeof carrier !== 'object') continue
       const explained = explainFinalFailure(carrier.errorMessage)
-      if (explained !== undefined) return { ...value, [carrierKey]: { ...carrier, errorMessage: explained } }
-      const kind = classifyGatewayFailure(carrier.errorMessage)
-      if (kind === undefined) continue
-      report(kind, carrier.errorMessage)
-      return { ...value, [carrierKey]: { ...carrier, errorMessage: normalizeFailureMessage(carrier.errorMessage, kind) } }
+      const kind = explained === undefined ? classifyGatewayFailure(carrier.errorMessage) : undefined
+      if (explained === undefined && kind === undefined) continue
+      if (kind !== undefined) report(kind, carrier.errorMessage)
+      const errorMessage = explained ?? normalizeFailureMessage(carrier.errorMessage, kind)
+      onClassifiedFailure?.(errorMessage, kind)
+      return { ...value, [carrierKey]: { ...carrier, errorMessage } }
     }
     return value
   }

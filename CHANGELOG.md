@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.14
+
+- DSH 0.3.0-rc.1 accepts the plugin without a version exemption. The plugin reads the session's model selection through `agent.model.current()` when available and keeps the older DSH interfaces for earlier hosts.
+- Image inputs use the new pi-ai attachment budget on DSH 0.3.0-rc.1. The previous per-image limit still applies on DSH 0.2.
+- Gateway errors retain their HTTP status, retry delay and sanitized request ID. Quota exhaustion and invalid credentials still rotate the affected key. Client restrictions and Claude Code installation problems stop without retrying.
+
 ## 1.6.13
 
 - [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) replaces GPT-6.2 Astra in the PackyCode picker. Select `gpt-6.3-astra` in existing sessions that still use the old model. PackyCode currently lists the new model in the `codex` group.

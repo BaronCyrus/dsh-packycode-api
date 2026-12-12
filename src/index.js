@@ -336,6 +336,12 @@ function mountPackyCode(ctx, config, profileFiber) {
    * request's model.
    */
   const nextModelOf = agent => {
+    // The current host owns this session's pending/last-used selection and
+    // deprecates looking up its projection by name.
+    try {
+      const next = agent.model?.current?.()
+      if (typeof next?.provider === 'string' && typeof next?.model === 'string') return next
+    } catch { /* older hosts expose only the projection */ }
     try {
       const state = ctx.get?.('sessionProjections')?.stateOf?.(agent.session, 'modelSelection')
       const next = state?.pending ?? state?.lastUsed
