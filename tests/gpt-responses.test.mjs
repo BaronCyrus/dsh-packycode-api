@@ -68,9 +68,9 @@ test('GPT-6.1 Terra takes each documented effort through the route, and off as e
   assert.equal(bodies.length, 6)
 })
 
-test('both GPT-6.2 models send every offered reasoning effort on Responses', async t => {
+test('GPT-6.2 Sol and GPT-6.3 Astra send every offered reasoning effort on Responses', async t => {
   const { send } = await route(t)
-  for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+  for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra']) {
     for (const reasoningEffort of ['low', 'medium', 'high', 'xhigh', 'max']) {
       const body = await send(model, { reasoningEffort })
       assert.equal(body.model, model)
@@ -83,7 +83,7 @@ test('GPT sends DSH\'s tools with strict false, so the model may leave the sandb
   const { send } = await route(t)
   // Without `strict`, PackyCode's GPT route made the model fill every optional
   // parameter, and edit/write refused the empty justification it gave.
-  for (const model of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']) {
+  for (const model of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']) {
     const [tool] = (await send(model, { reasoningEffort: 'high', tools: [BASH] })).tools
     assert.equal(tool.name, 'bash', model)
     assert.equal(tool.strict, false, model)
@@ -100,7 +100,7 @@ test('GPT sends DSH\'s tools with strict false, so the model may leave the sandb
 test('GPT Fast mode sends service_tier priority only for GPT chat turns, and switches immediately on the next request', async t => {
   let fast = false
   const { adapter, bodies, send } = await route(t, { getGptFastMode: () => fast })
-  const gptModels = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']
+  const gptModels = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']
   const otherResponsesModels = ['deepseek-flash', 'deepseek-v4-pro', 'grok-4.7', 'hy4']
 
   // Off by default: no service_tier on any model.

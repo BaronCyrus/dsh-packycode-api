@@ -21,7 +21,8 @@ const PRICING = {
     { model_name: 'deepseek-flash', enable_groups: ['deepseek-sale', 'deepseek-officially'] },
     { model_name: 'deepseek-v4-pro', enable_groups: ['deepseek-officially', 'deepseek-sale'] },
     { model_name: 'gpt-6.2-sol', enable_groups: ['codex-sale', 'codex'], supported_endpoint_types: ['openai-response'] },
-    { model_name: 'gpt-6.2-astra', enable_groups: ['codex-sale', 'codex'], supported_endpoint_types: ['openai-response'] },
+    { model_name: 'gpt-6.2-astra', enable_groups: ['codex', 'azure-officially'], supported_endpoint_types: ['openai-response', 'openai'] },
+    { model_name: 'gpt-6.3-astra', enable_groups: ['codex'], supported_endpoint_types: ['openai-response'] },
     { model_name: 'gpt-5.6-sol', enable_groups: ['azure-officially', 'codex-sale', 'codex'] },
     { model_name: 'claude-fable-5-2', enable_groups: ['aws-q', 'cc-expensive', 'cc', 'claude-officially', 'cc-sale'], supported_endpoint_types: ['anthropic'] },
     { model_name: 'claude-opus-5-5', enable_groups: ['cc', 'cc-expensive', 'claude-officially', 'cc-sale'] },
@@ -85,7 +86,7 @@ test('a reading that could not reach a key is retried after a short wait, not af
 test('pricing keeps the catalog models\' groups and each group\'s description', () => {
   const pricing = parsePricing(PRICING)
   // jev-1.14.0 is not in the picker, but auto review asks it, so its group counts.
-  assert.deepEqual(Object.keys(pricing.modelGroups).sort(), ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-astra', 'gpt-6.2-sol', 'hy4', 'jev-1.14.0'])
+  assert.deepEqual(Object.keys(pricing.modelGroups).sort(), ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.3-astra', 'hy4', 'jev-1.14.0'])
   assert.deepEqual(pricing.modelGroups['jev-1.14.0'], ['typesafe-officially'])
   assert.deepEqual(pricing.modelGroups.hy4, ['hunyuan-officially'])
   assert.deepEqual(pricing.modelGroups['claude-haiku-5-5'], ['cc', 'claude-officially'])
@@ -99,7 +100,7 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'deepseek-flash': true,
     'deepseek-v4-pro': true,
     'gpt-6.2-sol': true,
-    'gpt-6.2-astra': true,
+    'gpt-6.3-astra': true,
     'hy4': false,
     'gemini-4-carbon': false,
     'gemini-4-hydrogen': false,
@@ -113,10 +114,8 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
   // Only typesafe-officially reaches Jev, and only hunyuan-officially Hy4.
   assert.equal(catalogCoverage({ groups: ['typesafe-officially'], modelGroups })['jev-1.14.0'], true)
   assert.equal(catalogCoverage({ groups: ['codex-sale', 'hunyuan-officially'], modelGroups }).hy4, true)
-  for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
-    assert.equal(catalogCoverage({ groups: ['codex-sale'], modelGroups })[id], true)
-    assert.equal(catalogCoverage({ groups: ['azure-officially'], modelGroups })[id], false)
-  }
+  assert.equal(catalogCoverage({ groups: ['codex-sale'], modelGroups })['gpt-6.2-sol'], true)
+  assert.equal(catalogCoverage({ groups: ['azure-officially'], modelGroups })['gpt-6.2-sol'], false)
   // cc-sale serves Fable, Opus and Sonnet but not Haiku.
   assert.equal(catalogCoverage({ groups: ['cc-sale'], modelGroups })['claude-haiku-5-5'], false)
   assert.equal(catalogCoverage({ groups: ['cc-sale'], modelGroups })['claude-opus-5-5'], true)
@@ -130,7 +129,7 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'deepseek-v4-pro': false,
     'gpt-6.2-sol': false,
     'gpt-6.1-terra': false,
-    'gpt-6.2-astra': false,
+    'gpt-6.3-astra': false,
     'grok-4.7': false,
     'hy4': false,
     'gemini-4-carbon': false,
@@ -142,6 +141,15 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'claude-haiku-5-5': false,
     'jev-1.14.0': false,
   })
+})
+
+test('GPT-6.3 Astra coverage uses its own gateway entry even when GPT-6.2 Astra is still listed', () => {
+  const { modelGroups } = parsePricing(PRICING)
+  const id = 'gpt-6.3-astra'
+  assert.deepEqual(modelGroups[id], ['codex'])
+  assert.equal(catalogCoverage({ groups: ['codex-sale'], modelGroups })[id], false)
+  assert.equal(catalogCoverage({ groups: ['azure-officially'], models: new Set(['gpt-6.2-astra']), modelGroups })[id], false)
+  assert.equal(catalogCoverage({ groups: ['codex'], modelGroups })[id], true)
 })
 
 test('Gemini coverage uses gateway evidence without guessing a token group', () => {

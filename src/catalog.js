@@ -12,7 +12,7 @@
  *
  * Effort levels come from each vendor's documentation, because an effort the
  * model does not support is refused before the request is sent: Claude Fable
- * 5.2 and Opus 5.5 (platform.claude.com effort docs), GPT-6.2 Sol, GPT-6.2
+ * 5.2 and Opus 5.5 (platform.claude.com effort docs), GPT-6.2 Sol, GPT-6.3
  * Astra and GPT-6.1 Terra `reasoning.effort` (developers.openai.com), DeepSeek
  * thinking mode (`low|high|max` effort, or off, for Flash
  * and V4 Pro alike), Grok 4.7
@@ -59,7 +59,7 @@ const DEEPSEEK_LEVELS = Object.freeze({
 })
 
 /**
- * Claude Fable 5.2, the Claude 5.5 models, GPT-6.2 Sol and GPT-6.2 Astra
+ * Claude Fable 5.2, the Claude 5.5 models, GPT-6.2 Sol and GPT-6.3 Astra
  * cannot disable reasoning, so `off` is pinned unsupported. Claude effort
  * is sent through the native Messages API.
  */
@@ -178,10 +178,10 @@ export const PACKYCODE_MODELS = Object.freeze([
     compat: GPT_COMPAT,
   }),
   Object.freeze({
-    // developers.openai.com/api/docs/models/gpt-6.2-astra: tool calling uses
-    // Responses; text and image input; 1,050,000 context, 128,000 output.
-    id: 'gpt-6.2-astra',
-    name: 'GPT-6.2 Astra',
+    // developers.openai.com/api/docs/models/gpt-6.3-astra
+    // PackyCode serves Responses. DSH sends text and images.
+    id: 'gpt-6.3-astra',
+    name: 'GPT-6.3 Astra',
     api: 'openai-responses',
     provider: PROVIDER,
     baseUrl: RESPONSES_BASE,

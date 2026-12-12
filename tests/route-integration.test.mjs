@@ -152,7 +152,7 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
 
 test('a session set to a model that left the catalog is refused as an unknown model', async () => {
   const { adapter, reads } = route()
-  for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash']) {
+  for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash']) {
     await assert.rejects(async () => adapter.prepareCall(PROVIDER, model), { code: 'UNKNOWN_MODEL', message: `pi-ai provider "${PROVIDER}" has no configured model "${model}"` })
   }
   assert.deepEqual(reads, [])

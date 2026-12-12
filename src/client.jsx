@@ -42,7 +42,7 @@ const FOREIGN_NAMES = { codex: 'Codex', kimi: 'Kimi' }
 /** The catalog's models by family, for the "reaches" line under each key. */
 const MODEL_FAMILIES = [
   ['DeepSeek', ['deepseek-flash', 'deepseek-v4-pro']],
-  ['GPT', ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']],
+  ['GPT', ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']],
   ['Grok', ['grok-4.7']],
   ['Hunyuan', ['hy4']],
   ['Gemini', Object.keys(ANTIGRAVITY_MODELS)],

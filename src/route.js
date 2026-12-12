@@ -34,7 +34,7 @@ const REQUEST_LIMITS = Object.freeze({
 /** Models that use a smaller model from the same family for session titles. */
 const TITLE_MODELS = Object.freeze({
   'deepseek-v4-pro': 'deepseek-flash',
-  'gpt-6.2-astra': 'gpt-6.2-sol',
+  'gpt-6.3-astra': 'gpt-6.2-sol',
   'claude-fable-5-2': 'claude-haiku-5-5',
   'claude-opus-5-5': 'claude-haiku-5-5',
   'claude-sonnet-5-5': 'claude-haiku-5-5',

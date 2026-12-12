@@ -5,7 +5,7 @@
  * Fast mode with `service_tiers: [{ id: "priority", name: "Fast" }]`, and
  * PackyCode's gateway passes `service_tier` through on enabled channels while
  * billing `fast` under the `priority` tier ratio. Live checks against
- * `cf.api.fan/v1/responses` confirmed `gpt-6.2-sol` and `gpt-6.2-astra` accept
+ * `cf.api.fan/v1/responses` confirmed `gpt-6.2-sol` and `gpt-6.3-astra` accept
  * `priority`, whereas an upstream channel for `gpt-6.1-terra` rejected
  * `service_tier: "fast"` with HTTP 400 (`Unsupported service_tier: fast`).
  * Using `"priority"` therefore works across the GPT catalog and matches Codex.

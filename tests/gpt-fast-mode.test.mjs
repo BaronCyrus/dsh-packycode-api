@@ -48,7 +48,7 @@ test('readGptFastMode and readGptSettings default to false and unwrap volatile g
 
 test('isGptResponsesModel matches only GPT chat models on openai-responses', () => {
   const gptIds = PACKYCODE_MODELS.filter(isGptResponsesModel).map(model => model.id)
-  assert.deepEqual(gptIds, ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra'])
+  assert.deepEqual(gptIds, ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra'])
   assert.equal(isGptResponsesModel('gpt-6.2-sol'), true)
   assert.equal(isGptResponsesModel('gpt-image-2.6-flare'), false)
   assert.equal(isGptResponsesModel('deepseek-flash'), false)

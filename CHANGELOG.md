@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.13
+
+- [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) replaces GPT-6.2 Astra in the PackyCode picker. Select `gpt-6.3-astra` in existing sessions that still use the old model. PackyCode currently lists the new model in the `codex` group.
+- Astra keeps the Responses API, text and image input, five reasoning levels from `low` to `max`, and optional Fast mode. GPT-6.2 Sol still generates Astra session titles and handles GPT web search.
+
 ## 1.6.12
 
 - Gemini compaction reports a Prohibited Use Policy (PUP) refusal as a failed request even when Antigravity sends the diagnostic as assistant text and ends the turn normally. DSH keeps the selected history and records the usage reported by the CLI.

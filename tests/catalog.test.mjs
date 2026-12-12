@@ -9,7 +9,7 @@ import { DEFAULT_API_HOST, DEFAULT_REASONING_LEVEL, PROVIDER } from '../src/cons
 const byId = id => PACKYCODE_MODELS.find(model => model.id === id)
 
 test('ships the configured model ids in picker order', () => {
-  assert.deepEqual([...PACKYCODE_MODEL_IDS], ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+  assert.deepEqual([...PACKYCODE_MODEL_IDS], ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
   for (const model of PACKYCODE_MODELS) assert.equal(model.provider, PROVIDER)
 })
 
@@ -36,7 +36,7 @@ test('pins each model to the protocol and base URL the gateway serves', () => {
   assert.equal(byId('deepseek-v4-pro').maxTokens, 384_000)
   // No catalog model uses Chat Completions any more.
   assert.deepEqual(PACKYCODE_MODELS.filter(model => model.api === 'openai-completions').map(model => model.id), [])
-  for (const [id, name] of [['gpt-6.2-sol', 'GPT-6.2 Sol'], ['gpt-6.2-astra', 'GPT-6.2 Astra']]) {
+  for (const [id, name] of [['gpt-6.2-sol', 'GPT-6.2 Sol'], ['gpt-6.3-astra', 'GPT-6.3 Astra']]) {
     const model = byId(id)
     assert.equal(model.name, name)
     assert.equal(model.api, 'openai-responses')
@@ -91,7 +91,7 @@ test('pins each model to the protocol and base URL the gateway serves', () => {
 test("offers each vendor's documented effort levels", () => {
   assert.deepEqual(getSupportedThinkingLevels(byId('deepseek-flash')), ['off', 'low', 'high', 'max'])
   assert.deepEqual(getSupportedThinkingLevels(byId('deepseek-v4-pro')), ['off', 'low', 'high', 'max'])
-  for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+  for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra']) {
     assert.deepEqual(getSupportedThinkingLevels(byId(id)), ['low', 'medium', 'high', 'xhigh', 'max'], id)
   }
   // developers.openai.com: GPT-6.1 Terra also takes `none`, and through PackyCode it answered without reasoning, so it can be off.
@@ -131,7 +131,7 @@ test('declares the wire dialect each protocol needs', () => {
   }
   // PackyCode's GPT route treats a tool without `strict` as strict, so GPT
   // declares strict support and pi-ai sends `strict: false`; nothing else changes.
-  for (const id of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.2-astra']) {
+  for (const id of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']) {
     assert.deepEqual({ ...byId(id).compat }, { supportsStrictMode: true }, id)
   }
   // DeepSeek, Grok and Hy4 leave optional parameters out without it.

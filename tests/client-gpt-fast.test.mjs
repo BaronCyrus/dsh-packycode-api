@@ -68,7 +68,7 @@ async function gptFastFixture(t, {
             models: [
               { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', selected: true },
               { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', selected: true },
-              { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', selected: true },
+              { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', selected: true },
               { id: 'deepseek-flash', name: 'DeepSeek Flash', selected: true },
             ],
           },
@@ -227,7 +227,7 @@ test('the model menu toggles GPT Fast mode on and off for PackyCode GPT models',
   assert.equal(fx.menuSwitches()[0].props['aria-checked'], false)
 
   // Shown for every GPT catalog model; hidden for non-GPT models and other providers.
-  for (const model of ['gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol']) {
+  for (const model of ['gpt-6.1-terra', 'gpt-6.3-astra', 'gpt-6.2-sol']) {
     await fx.selectModel('packycode', model)
     assert.equal(fx.menuSwitches().length, 1, model)
   }
