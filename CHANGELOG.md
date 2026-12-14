@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.15
+
+- DSH 0.3.0-rc.2 now accepts and loads PackyCode without a version exemption. Version 1.6.14 listed only RC1 for the 0.3 line, so RC2 skipped the plugin before it could register its models or settings.
+- Added regression tests that load a temporary profile through the RC2 loader and prepare calls for every catalog model. Earlier supported DSH versions remain in the compatibility range.
+
 ## 1.6.14
 
 - DSH 0.3.0-rc.1 accepts the plugin without a version exemption. The plugin reads the session's model selection through `agent.model.current()` when available and keeps the older DSH interfaces for earlier hosts.

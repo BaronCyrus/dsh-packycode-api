@@ -13,7 +13,7 @@ import { fakeCredentials, stubClaudeLatest } from './helpers.mjs'
 const hosts = [
   { name: 'DSH 0.2.0-rc.2', Context: Context020, Connection: Connection020, responseSchema: response020 },
   { name: 'DSH 0.2.1-rc.2', Context, Connection: HostConnectionService, responseSchema: serverResponseSchema },
-  { name: 'DSH 0.3.0-rc.1', Context: rc.Context, Connection: rc.HostConnectionService, responseSchema: rc.serverResponseSchema, Authentication: rc.ConnectionAuthentication },
+  { name: `DSH ${rc.getDshRuntimeVersion()}`, Context: rc.Context, Connection: rc.HostConnectionService, responseSchema: rc.serverResponseSchema, Authentication: rc.ConnectionAuthentication },
 ]
 const COOKIE = 'fixture-session=authenticated'
 

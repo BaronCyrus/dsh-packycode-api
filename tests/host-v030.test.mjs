@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
 
 import {
-  applyEntryPatches, Context, createUserMessage, evaluatePluginCompatibility, getDshRuntimeVersion,
-  hostRequire, LlmRuntime, NativeToolRegistry, parseEntryYaml, ToolRuntime,
+  composeEntries, Context, createUserMessage, evaluatePluginCompatibility, getDshRuntimeVersion,
+  hostRequire, LlmRuntime, loadProfileDirectory, NativeToolRegistry, ToolRuntime,
 } from 'packycode-host-v030-fixture'
 import manifest from '../package.json' with { type: 'json' }
 import compatibility from '../compatibility.json' with { type: 'json' }
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
 import { responsesStream } from './fixtures/responses.mjs'
 import { fakeCredentials } from './helpers.mjs'
+
+const runtimeVersion = getDshRuntimeVersion()
 
 // Resolve the plugin's imports just as a profile does, against the host's own
 // graph. Keep the hook local to this import and leave the 0.2 suite untouched.
@@ -29,7 +34,8 @@ const hook = registerHooks({
 const plugin = await import('../src/index.js').finally(() => hook.deregister())
 
 test('the DSH installer accepts the declared hosts without a version exemption', () => {
-  assert.equal(getDshRuntimeVersion(), '0.3.0-rc.1')
+  assert.equal(runtimeVersion, compatibility.latestTested)
+  assert.ok(compatibility.supported.includes(runtimeVersion))
   assert.equal(evaluatePluginCompatibility(manifest), undefined)
   for (const version of compatibility.supported) {
     assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version)
@@ -37,8 +43,20 @@ test('the DSH installer accepts the declared hosts without a version exemption',
   for (const [name, range] of Object.entries(manifest.peerDependencies)) {
     if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(range, compatibility.acceptedRuntimeRange, name)
   }
-  const patch = readFileSync(new URL('../' + manifest.dsh.bundle.patch, import.meta.url), 'utf8')
-  assert.deepEqual(applyEntryPatches([], parseEntryYaml(patch)).data, [{ id: 'packycode-api', name: manifest.name }])
+})
+
+test(`DSH ${runtimeVersion} loads the PackyCode profile bundle without an exemption`, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'packycode-profile-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const installed = join(dir, 'node_modules', manifest.name)
+  await mkdir(installed, { recursive: true })
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: [manifest.name] } } }))
+  for (const file of ['package.json', manifest.dsh.bundle.patch]) {
+    await copyFile(new URL('../' + file, import.meta.url), join(installed, file))
+  }
+  const profile = loadProfileDirectory('dsh', dir, hostRequire.resolve('@deepseek-ai/dsh-app-boot/package.json'))
+  assert.deepEqual(profile.skippedBundles, [])
+  assert.deepEqual(composeEntries(profile.layers.map(layer => layer.patches)), [{ id: 'packycode-api', name: manifest.name }])
 })
 
 async function route(t, { attachments, claudeCli } = {}) {
@@ -52,7 +70,7 @@ async function route(t, { attachments, claudeCli } = {}) {
     },
   })
   assert.deepEqual(await adapter.listModels('packycode'), [])
-  await ring.add('fixture-credential', 'RC1')
+  await ring.add('fixture-credential', 'DSH 0.3')
   const ctx = new Context()
   const llm = new LlmRuntime(ctx)
   llm.registerAdapter(['packycode'], adapter)
@@ -62,13 +80,22 @@ async function route(t, { attachments, claudeCli } = {}) {
 
 async function send(prepared, content = []) {
   const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Describe.' }, ...content] })]
-  for await (const chunk of prepared.stream({ ...prepared.config, sessionId: 'rc1-test', messages })) {
+  for await (const chunk of prepared.stream({ ...prepared.config, sessionId: 'host-test', messages })) {
     if (chunk.type === 'finish') return chunk.reason
   }
   assert.fail('no terminal event')
 }
 
-test('DSH 0.3.0-rc.1 budgets 768 KiB per image for every catalog model', async t => {
+test(`DSH ${runtimeVersion} prepares calls for every catalog model`, async t => {
+  const { llm } = await route(t)
+  for (const model of plugin.PACKYCODE_MODEL_IDS) {
+    const prepared = await llm.prepareCall({ provider: 'packycode', model })
+    assert.equal(prepared.config.model, model)
+    assert.equal(prepared.config.provider, 'packycode')
+  }
+})
+
+test(`DSH ${runtimeVersion} budgets 768 KiB per image for every catalog model`, async t => {
   const { adapter } = await route(t)
   const { attachment } = createVisionFixture('red').block
   for (const model of plugin.PACKYCODE_MODEL_IDS) {
@@ -78,7 +105,7 @@ test('DSH 0.3.0-rc.1 budgets 768 KiB per image for every catalog model', async t
   }
 })
 
-test('DSH 0.3.0-rc.1 lists the catalog and passes the resolved image budget to the attachment service', async t => {
+test(`DSH ${runtimeVersion} lists the catalog and passes the resolved image budget to the attachment service`, async t => {
   const image = createVisionFixture('red')
   const targets = []
   const { adapter, llm } = await route(t, { attachments: {
@@ -95,7 +122,7 @@ test('DSH 0.3.0-rc.1 lists the catalog and passes the resolved image budget to t
   assert.deepEqual(targets, [target])
 })
 
-test('DSH 0.3.0-rc.1 preserves gateway distinctions and the original HTTP facts through a prepared call', async t => {
+test(`DSH ${runtimeVersion} preserves gateway distinctions and the original HTTP facts through a prepared call`, async t => {
   const { llm, failed } = await route(t)
   let response
   t.mock.method(globalThis, 'fetch', async () => response)
@@ -107,18 +134,18 @@ test('DSH 0.3.0-rc.1 preserves gateway distinctions and the original HTTP facts 
     [429, 'slow down', 'RATE_LIMIT', []],
     [503, 'unavailable', 'SERVER', []],
   ]) {
-    response = Response.json({ error: { message } }, { status, headers: { 'x-request-id': 'rc1', 'retry-after': '2' } })
+    response = Response.json({ error: { message } }, { status, headers: { 'x-request-id': 'host-request', 'retry-after': '2' } })
     const prepared = await llm.prepareCall({ provider: 'packycode', model: 'gpt-6.2-sol' })
     const { failure } = await send(prepared)
     assert.equal(failure.code, code, message)
     assert.equal(failure.status, status)
-    assert.equal(failure.requestId, 'rc1')
+    assert.equal(failure.requestId, 'host-request')
     assert.equal(failure.providerRetryAfterMs, 2000)
     assert.deepEqual(failed.splice(0), expected)
   }
 })
 
-test('DSH 0.3.0-rc.1 does not retry a missing CLI as an HTTP 400', async t => {
+test(`DSH ${runtimeVersion} does not retry a missing CLI as an HTTP 400`, async t => {
   const { llm, failed } = await route(t, { claudeCli: {
     choose: () => true,
     fetch: async () => Response.json({ error: { message: 'dsh_cli_unavailable' } }, { status: 400 }),
@@ -130,7 +157,7 @@ test('DSH 0.3.0-rc.1 does not retry a missing CLI as an HTTP 400', async t => {
   assert.deepEqual(failed, [])
 })
 
-test('DSH 0.3.0-rc.1 cannot expose a reflected credential in the gateway request ID', async t => {
+test(`DSH ${runtimeVersion} cannot expose a reflected credential in the gateway request ID`, async t => {
   const { llm } = await route(t)
   const prepared = await llm.prepareCall({ provider: 'packycode', model: 'gpt-6.2-sol' })
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { message: 'busy' } }, {
@@ -141,11 +168,11 @@ test('DSH 0.3.0-rc.1 cannot expose a reflected credential in the gateway request
   assert.equal(failure.requestId, 'trace-[redacted]')
 })
 
-test('DSH 0.3.0-rc.1 mounts and removes the model route and image tool on the native registry', async t => {
+test(`DSH ${runtimeVersion} mounts and removes the model route and image tool on the native registry`, async t => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const credentials = fakeCredentials()
-  await new plugin.PackyCodeKeyRing(credentials).add('fixture-credential', 'RC1')
+  await new plugin.PackyCodeKeyRing(credentials).add('fixture-credential', 'DSH 0.3')
   ctx.provide('credentials', credentials)
   ctx.provide('agents', { currentInitiator: () => undefined })
   ctx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder: () => 1 })
@@ -162,7 +189,7 @@ test('DSH 0.3.0-rc.1 mounts and removes the model route and image tool on the na
   assert.deepEqual(llm.listProviders(), [])
 })
 
-test('DSH 0.3.0-rc.1 registers settings and composer controls with the React 19 client modules', async t => {
+test(`DSH ${runtimeVersion} registers settings and composer controls with the React 19 client modules`, async t => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const document = { head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) }
