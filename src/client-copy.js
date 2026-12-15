@@ -188,6 +188,9 @@ export const zh = {
   gptFastMenuLabel: '启用 Fast 模式',
   gptFastMenuInfoLabel: '关于 Fast 模式',
   gptFastMenuDescription: '开启后为 GPT 对话请求附带 service_tier: "priority" 以提高生成速度，PackyCode 会按 priority 档位倍率计费（高于标准价）。不影响其他模型、会话标题和网页搜索。',
+  gptContextLabel: '上下文长度',
+  gptContextNote: '适用于当前配置的所有 PackyCode GPT 会话。若超出新上限，DSH 会在下次发送前压缩对话历史。',
+  gptContextFailed: 'GPT 上下文长度保存失败',
 
   advanced: '高级：接口地址',
   apiHost: '模型接口地址',
@@ -346,6 +349,9 @@ export const en = {
   gptFastMenuLabel: 'Enable Fast mode',
   gptFastMenuInfoLabel: 'About Fast mode',
   gptFastMenuDescription: 'Send service_tier: "priority" on GPT chat requests for faster generation. PackyCode bills at the priority tier multiplier (higher than standard rates). Other models, session titles, and web search are unaffected.',
+  gptContextLabel: 'Context length',
+  gptContextNote: 'Applies to all PackyCode GPT chats in this profile. DSH compacts chats over the new limit before the next message.',
+  gptContextFailed: 'Could not save the GPT context length',
   intro: 'Paste a PackyCode (PackyAPI) API key to use the built-in model route. Keys are used in order: an exhausted or rejected key hands over to the next one, and a key whose groups cannot reach the selected model is passed over for one whose groups can.',
 
   accountsTitle: 'Accounts and keys',

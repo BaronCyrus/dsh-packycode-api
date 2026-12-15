@@ -57,10 +57,8 @@ import { currentRequest } from './request-context.js'
 import { createNetworkLog } from './network.js'
 import { createPackyCodePluginManager } from './plugin-version.js'
 import { createComposerSettingsController, DEFAULT_SHOW_COMPOSER_BALANCE } from './composer-settings.js'
-import {
-  createGptSettingsController,
-  DEFAULT_GPT_FAST_MODE,
-} from './gpt-fast-mode.js'
+import { DEFAULT_GPT_FAST_MODE } from './gpt-fast-mode.js'
+import { createGptSettingsController, DEFAULT_GPT_CONTEXT_WINDOW, GPT_CONTEXT_WINDOWS } from './gpt-settings.js'
 import { connectSettings, fieldValue, live, unwritable } from './preferences.js'
 import { createRouteAdapter } from './route.js'
 import {
@@ -119,6 +117,8 @@ export const Config = z.object({
   showComposerBalance: live(z.boolean().default(DEFAULT_SHOW_COMPOSER_BALANCE)),
   /** Whether PackyCode GPT Responses requests enable Fast mode (`service_tier: "priority"`); off by default. */
   gptFastMode: live(z.boolean().default(DEFAULT_GPT_FAST_MODE)),
+  /** GPT conversation budget used by DSH's automatic pre-step compaction. */
+  gptContextWindow: live(z.union([...GPT_CONTEXT_WINDOWS]).default(DEFAULT_GPT_CONTEXT_WINDOW)),
 })
 
 /** Mount each channel through the authenticated DSH Connection owned by its webServer scope. */
@@ -163,6 +163,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     streamIdleTimeoutMs: fieldValue(config?.streamIdleTimeoutMs),
     showComposerBalance: fieldValue(config?.showComposerBalance),
     gptFastMode: fieldValue(config?.gptFastMode),
+    gptContextWindow: fieldValue(config?.gptContextWindow),
   })
   const hosts = () => {
     const current = source() ?? {}
@@ -249,6 +250,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     readPreference: () => source() ?? {},
     writePreference: patch => gptPreference.set(patch),
     isWritable: () => gptPreference.writable === true && typeof gptPreference.set === 'function',
+    onChange: () => refreshModels(),
   })
 
   // ── the Claude Code CLI transport ─────────────────────────────────────────
@@ -413,6 +415,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     isModelVisible: modelSelection.isVisible,
     getRouteSettings: routeSettings.read,
     getGptFastMode: () => gptSettings.read().gptFastMode,
+    getGptContextWindow: () => gptSettings.read().gptContextWindow,
     antigravity,
     claudeCli: Object.freeze({
       followsGroups: () => true,
@@ -536,6 +539,7 @@ function mountPackyCode(ctx, config, profileFiber) {
       imageGroups.invalidate()
       modelSelection.reconcile()
       routeSettings.reconcile()
+      gptSettings.reconcile()
       void images.reconcile().catch(() => undefined)
       void search.reconcile()
     },
@@ -553,6 +557,7 @@ function mountPackyCode(ctx, config, profileFiber) {
   ctx.on?.('loader/volatile-update', () => {
     modelSelection.reconcile()
     routeSettings.reconcile()
+    gptSettings.reconcile()
     void images.reconcile().catch(() => undefined)
     void search.reconcile()
   })
@@ -743,13 +748,12 @@ export {
   DEFAULT_SHOW_COMPOSER_BALANCE,
   readComposerSettings,
 } from './composer-settings.js'
+export { createGptSettingsController, DEFAULT_GPT_CONTEXT_WINDOW, GPT_CONTEXT_WINDOWS, readGptSettings } from './gpt-settings.js'
 export {
-  createGptSettingsController,
   DEFAULT_GPT_FAST_MODE,
   GPT_FAST_SERVICE_TIER,
   isGptResponsesModel,
   readGptFastMode,
-  readGptSettings,
   withGptFastMode,
   withGptFastModeOptions,
 } from './gpt-fast-mode.js'

@@ -160,6 +160,14 @@ export const STYLE = `
 .pkc-composer{display:inline-flex;flex:0 0 auto;align-items:center;box-sizing:border-box;height:28px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:500;line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap;user-select:none}
 .pkc-menu-option{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:34px;padding:0 8px;border-radius:var(--dsw-radius-md,12px);color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}
 .pkc-menu-option-label{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.pkc-menu-choice{box-sizing:border-box;width:100%;gap:6px;border:0;background:transparent;font-family:inherit;font-weight:400;cursor:pointer}
+.pkc-menu-choice:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}
+.pkc-menu-choice:focus-visible{background:var(--dsw-alias-interactive-bg-hover);outline:none}
+@media (hover:hover){.pkc-menu-choice:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
+.pkc-menu-value{margin-left:auto}
+.pkc-menu-value,.pkc-menu-value+svg{color:var(--dsw-alias-label-tertiary)}
+.pkc-menu-choice[aria-expanded=true] svg{transform:rotate(90deg)}
+.pkc-menu-note{padding:4px 8px 6px}
 .pkc-menu-info{position:relative;z-index:1;display:inline-flex;flex:none;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-caption);cursor:pointer}
 .pkc-menu-info:hover,.pkc-menu-info:focus-visible{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);outline:none}
 .pkc-menu-option .pkc-menu-toggle{position:static}

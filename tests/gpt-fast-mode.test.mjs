@@ -8,7 +8,9 @@ import {
   Config,
   createGptSettingsController,
   createPackyCodeProvider,
+  DEFAULT_GPT_CONTEXT_WINDOW,
   DEFAULT_GPT_FAST_MODE,
+  GPT_CONTEXT_WINDOWS,
   GPT_FAST_SERVICE_TIER,
   isGptResponsesModel,
   PACKYCODE_MODELS,
@@ -43,7 +45,22 @@ test('readGptFastMode and readGptSettings default to false and unwrap volatile g
   assert.equal(readGptFastMode({ gptFastMode: true }), true)
   assert.equal(readGptFastMode({ gptFastMode: { get: () => true } }), true)
   assert.equal(readGptFastMode({ gptFastMode: { get: () => false } }), false)
-  assert.deepEqual(readGptSettings({ gptFastMode: { get: () => true } }), { gptFastMode: true })
+  assert.deepEqual(readGptSettings({ gptFastMode: { get: () => true } }), { gptFastMode: true, gptContextWindow: '1m' })
+})
+
+test('GPT context length is a volatile three-way choice and keeps the full catalog window by default', () => {
+  assert.equal(Config.dict.gptContextWindow.meta.volatile, true)
+  assert.equal(DEFAULT_GPT_CONTEXT_WINDOW, '1m')
+  assert.deepEqual(GPT_CONTEXT_WINDOWS, ['272k', '400k', '1m'])
+  assert.equal(fieldValue(Config({}).gptContextWindow), '1m')
+  for (const id of GPT_CONTEXT_WINDOWS) {
+    assert.equal(fieldValue(Config({ gptContextWindow: id }).gptContextWindow), id)
+    assert.equal(readGptSettings({ gptContextWindow: { get: () => id } }).gptContextWindow, id)
+  }
+  for (const bad of ['400', '500k', 272000, true, {}, ['1m']]) {
+    assert.throws(() => Config({ gptContextWindow: bad }))
+    assert.equal(readGptSettings({ gptContextWindow: bad }).gptContextWindow, '1m')
+  }
 })
 
 test('isGptResponsesModel matches only GPT chat models on openai-responses', () => {
@@ -113,14 +130,15 @@ test('createGptSettingsController validates booleans, writability, and storage f
     },
   })
 
-  assert.deepEqual(controller.status(), { writable: true, gptFastMode: false, serviceTier: 'priority' })
+  assert.deepEqual(controller.status(), { writable: true, gptFastMode: false, gptContextWindow: '1m', serviceTier: 'priority' })
 
-  for (const bad of [{}, { gptFastMode: 'true' }, { gptFastMode: 1 }, { gptFastMode: null }]) {
+  await assert.rejects(() => controller.update({}), /not supported/u)
+  for (const bad of [{ gptFastMode: 'true' }, { gptFastMode: 1 }, { gptFastMode: null }]) {
     await assert.rejects(() => controller.update(bad), /must be a boolean/u)
   }
 
   const on = await controller.update({ gptFastMode: true })
-  assert.deepEqual(on, { writable: true, gptFastMode: true, serviceTier: 'priority' })
+  assert.deepEqual(on, { writable: true, gptFastMode: true, gptContextWindow: '1m', serviceTier: 'priority' })
   assert.deepEqual(writes, [{ gptFastMode: true }])
 
   failWrite = true
@@ -129,10 +147,47 @@ test('createGptSettingsController validates booleans, writability, and storage f
   assert.equal(failedSave.ok, false)
   assert.equal(failedSave.error.message, 'PackyCode could not save the GPT fast mode setting')
   assert.equal(JSON.stringify(failedSave).includes('sk-secret'), false)
+  const failedLength = await rpc('gpt/update', { gptContextWindow: '272k' })
+  assert.equal(failedLength.ok, false)
+  assert.equal(failedLength.error.message, 'PackyCode could not save the GPT context window')
+  assert.equal(controller.status().gptContextWindow, '1m')
 
   failWrite = false
   writable = false
   await assert.rejects(() => controller.update({ gptFastMode: false }), /not writable/u)
+  await assert.rejects(() => controller.update({ gptContextWindow: '400k' }), /not writable/u)
+})
+
+test('GPT changes validate the full patch and only refresh models when the context length changes', async () => {
+  let stored = { gptFastMode: true }
+  const changes = []
+  const writes = []
+  const controller = createGptSettingsController({
+    readPreference: () => stored,
+    isWritable: () => true,
+    writePreference: async patch => {
+      writes.push(patch)
+      stored = { ...stored, ...patch }
+      controller.reconcile() // loader/volatile-update may arrive before settings.update returns.
+    },
+    onChange: () => changes.push(stored.gptContextWindow),
+  })
+  const rpc = createPackyCodeRpc({ gptSettings: controller })
+  for (const bad of [null, '500k', 400000, 'constructor', ['272k']]) {
+    const result = await rpc('gpt/update', { gptFastMode: false, gptContextWindow: bad })
+    assert.equal(result.ok, false)
+  }
+  assert.deepEqual(writes, [])
+  const saved = await rpc('gpt/update', { gptContextWindow: '400k', unrelated: true })
+  assert.equal(saved.value.gptFastMode, true)
+  assert.equal(saved.value.gptContextWindow, '400k')
+  assert.deepEqual(writes, [{ gptContextWindow: '400k' }])
+  await controller.update({ gptFastMode: false })
+  assert.equal(controller.status().gptContextWindow, '400k')
+  assert.deepEqual(changes, ['400k'])
+  stored.gptContextWindow = '272k'
+  controller.reconcile()
+  assert.deepEqual(changes, ['400k', '272k'])
 })
 
 for (const generation of ['0.1', '0.2']) {
@@ -201,7 +256,7 @@ for (const generation of ['0.1', '0.2']) {
     }
 
     const config = generation === '0.2'
-      ? { gptFastMode: { get: () => values.gptFastMode } }
+      ? { gptFastMode: { get: () => values.gptFastMode }, gptContextWindow: { get: () => values.gptContextWindow } }
       : {}
     apply(ctx, config)
 
@@ -219,19 +274,34 @@ for (const generation of ['0.1', '0.2']) {
 
     assert.deepEqual(await handler('gpt/status', {}), {
       ok: true,
-      value: { writable: true, gptFastMode: false, serviceTier: 'priority' },
+      value: { writable: true, gptFastMode: false, gptContextWindow: '1m', serviceTier: 'priority' },
     })
     assert.equal(Object.hasOwn(await sendGpt(), 'service_tier'), false)
 
     assert.deepEqual(await handler('gpt/update', { gptFastMode: true }), {
       ok: true,
-      value: { writable: true, gptFastMode: true, serviceTier: 'priority' },
+      value: { writable: true, gptFastMode: true, gptContextWindow: '1m', serviceTier: 'priority' },
     })
     assert.equal((await sendGpt()).service_tier, 'priority')
 
+    const original = await registeredAdapter.prepareCall('packycode', 'gpt-6.2-sol')
+    for (const [id, expected] of [['400k', 400_000], ['272k', 272_000], ['1m', 1_050_000], ['400k', 400_000]]) {
+      const updated = await handler('gpt/update', { gptContextWindow: id })
+      assert.equal(updated.value.gptContextWindow, id)
+      assert.equal(updated.value.gptFastMode, true)
+      for (const model of PACKYCODE_MODELS) {
+        const info = await registeredAdapter.resolveModel('packycode', model.id)
+        const prepared = await registeredAdapter.prepareCall('packycode', model.id)
+        assert.equal(info.context.contextWindow, isGptResponsesModel(model) ? expected : model.contextWindow, model.id)
+        assert.deepEqual(prepared.model.context, info.context, model.id)
+      }
+    }
+    assert.equal(original.model.context.contextWindow, 1_050_000)
+    assert.equal(bodies.length, 2, 'saving a setting does not send a request')
+
     assert.deepEqual(await handler('gpt/update', { gptFastMode: false }), {
       ok: true,
-      value: { writable: true, gptFastMode: false, serviceTier: 'priority' },
+      value: { writable: true, gptFastMode: false, gptContextWindow: '400k', serviceTier: 'priority' },
     })
     assert.equal(Object.hasOwn(await sendGpt(), 'service_tier'), false)
   })

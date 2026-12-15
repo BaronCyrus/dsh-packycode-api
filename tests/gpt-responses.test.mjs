@@ -28,7 +28,7 @@ const BASH = Object.freeze({
 })
 
 /** The route over one fixture key, with every request body it sends. */
-async function route(t, { getGptFastMode } = {}) {
+async function route(t, { getGptFastMode, getGptContextWindow } = {}) {
   const bodies = []
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     bodies.push(JSON.parse(await new Request(input, init).text()))
@@ -40,6 +40,7 @@ async function route(t, { getGptFastMode } = {}) {
     ring,
     keys: { active: () => ring.activeKey(), forRequest: (_model, key) => key, onKeyFailure: () => assert.fail('no key failure here') },
     getGptFastMode,
+    getGptContextWindow,
   })
   const send = async (model, options) => {
     const prepared = await adapter.prepareCall('packycode', model)
@@ -95,6 +96,28 @@ test('GPT sends DSH\'s tools with strict false, so the model may leave the sandb
     assert.equal(Object.hasOwn(tool, 'strict'), false, model)
     assert.deepEqual(tool.parameters, BASH.parameters, model)
   }
+})
+
+test('a GPT chat budgets the reply against its prepared window, while a summary can read the full history', async t => {
+  const model = 'gpt-6.2-sol'
+  let current = '272k'
+  const { adapter, bodies, send } = await route(t, { getGptContextWindow: () => current })
+  const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'x'.repeat(700_000) }] })]
+  const prepared = await adapter.prepareCall('packycode', model)
+  current = '400k'
+  const options = { provider: 'packycode', model, sessionId: 'context-test', messages }
+  for await (const chunk of prepared.stream(options)) {
+    if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+  }
+  assert.ok(bodies[0].max_output_tokens > 0 && bodies[0].max_output_tokens < 128_000)
+  assert.equal((await send(model, { messages })).max_output_tokens, 128_000)
+  current = '272k'
+  for await (const _ of adapter.stream(options)) { /* drain */ }
+  assert.equal(bodies.at(-1).max_output_tokens, bodies[0].max_output_tokens)
+  for (const purpose of ['compaction', 'session-title']) {
+    assert.equal((await send(model, { purpose, messages })).max_output_tokens, 128_000)
+  }
+  assert.equal(bodies.some(body => 'context_window' in body || 'gptContextWindow' in body), false)
 })
 
 test('GPT Fast mode sends service_tier priority only for GPT chat turns, and switches immediately on the next request', async t => {

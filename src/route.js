@@ -17,6 +17,8 @@ import {
   classifyTestMessagePolicy, classifyUpstreamServerError, classifyUpstreamStreamInterruption,
   INVALID_KEY_FAILURE, QUOTA_FAILURE, TEST_MESSAGE_POLICY_CODE,
 } from './failures.js'
+import { isGptResponsesModel } from './gpt-fast-mode.js'
+import { gptContextLimit } from './gpt-settings.js'
 import { createPackyCodeProvider, guardKeyRotation } from './provider.js'
 import { currentRequest, withRequestContext } from './request-context.js'
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, readRouteSettings } from './route-settings.js'
@@ -204,7 +206,8 @@ function workingDirectoryOf(resolveWorkingDirectory, sessionId) {
  *   optional Claude Code CLI transport selector.
  * @returns a `PiAiAdapter` serving the `packycode` route.
  */
-export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, claudeCli, antigravity }) {
+export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, getGptContextWindow, claudeCli, antigravity }) {
+  const contextLimit = model => isGptResponsesModel(model) ? gptContextLimit(getGptContextWindow?.()) : undefined
   const raw = createPackyCodeProvider({
     claudeCli,
     antigravity,
@@ -238,7 +241,11 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
   }
   const guarded = method => (model, context, options) => {
     const routed = requestOptions(model, options)
-    const stream = raw[method](model, context, routed)
+    // pi-ai budgets the reply against this request's window. Keep the shared
+    // catalog intact so a summary can still read the longer, pre-change history.
+    const limit = currentRequest()?.gptContextLimit
+    const target = limit !== undefined && limit < model.contextWindow ? { ...model, contextWindow: limit } : model
+    const stream = raw[method](target, context, routed)
     return guardKeyRotation(stream, {
       key: routed?.apiKey, onKeyFailure: keys.onKeyFailure,
       onClassifiedFailure: currentRequest()?.onClassifiedFailure,
@@ -264,7 +271,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
    * the initiating session's cwd and, for Claude, which user texts are the
    * user's own (DSH's messages carry their sources only up to here).
    */
-  const inContext = (options, send) => {
+  const inContext = (options, send, limit) => {
     const gemini = isAntigravityModel(options.model) ? ANTIGRAVITY_MODELS[options.model] : undefined
     const clarified = clarifyWorkingDirectory(withoutReviewTemperature(options), resolveWorkingDirectory)
     const cwd = workingDirectoryOf(resolveWorkingDirectory, options.sessionId)
@@ -281,6 +288,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
         failureCodes.set(message, kind === QUOTA_FAILURE ? QUOTA_EXCEEDED_CODE : kind === INVALID_KEY_FAILURE ? 'AUTH' : 'PI_AI_ERROR')
       },
       model: options.model,
+      ...(options.purpose === undefined && limit !== undefined ? { gptContextLimit: limit } : {}),
       ...(gemini ? { messages: options.messages, reviewTool: Array.isArray(options.tools) && options.tools.some(tool => tool?.name === GEMINI_REVIEW_TOOL) } : {}),
       ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
       ...(officialGeminiReview ? { purpose: 'auto-review', reviewSystem: options.system } : {}),
@@ -296,7 +304,12 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     return classifyRouteFailures(withRequestContext(context, send(routed)), failureCodes)
   }
 
-  function geminiModelInfo(info) {
+  // DSH resolves the current window before each step to decide whether to
+  // compact, then records the prepared call's window in the session.
+  function sessionModelInfo(info, limit) {
+    if (limit !== undefined && limit < info.context?.contextWindow) {
+      return { ...info, context: { ...info.context, contextWindow: limit } }
+    }
     if (!isAntigravityModel(info.id)) return info
     const spec = ANTIGRAVITY_MODELS[info.id]
     return { ...info, reasoning: {
@@ -308,23 +321,24 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
   // turns still use the complete catalog, including a now-hidden model.
   return new (class extends PiAiAdapter {
     async resolveModel(provider, model, signal) {
-      return geminiModelInfo(await super.resolveModel(provider, model, signal))
+      return sessionModelInfo(await super.resolveModel(provider, model, signal), contextLimit(model))
     }
 
     async prepareCall(provider, model, signal) {
+      const limit = contextLimit(model)
       const prepared = await super.prepareCall(provider, model, signal)
       const title = TITLE_MODELS[model]
       return {
         ...prepared,
-        model: geminiModelInfo(prepared.model),
+        model: sessionModelInfo(prepared.model, limit),
         stream: options => options.purpose === 'session-title' && (title !== undefined || model === 'claude-haiku-5-5' || isAntigravityModel(model))
           ? this.stream(options)
-          : inContext(options, routedOptions => prepared.stream(routedOptions)),
+          : inContext(options, routedOptions => prepared.stream(routedOptions), limit),
       }
     }
 
     stream(options) {
-      return inContext(titleRequest(options), routedOptions => super.stream(routedOptions))
+      return inContext(titleRequest(options), routedOptions => super.stream(routedOptions), contextLimit(options.model))
     }
 
     async listModels(provider) {

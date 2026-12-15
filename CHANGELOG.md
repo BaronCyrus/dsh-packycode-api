@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0
+
+- The PackyCode GPT model menu now offers 272K, 400K and 1M context lengths. The default remains 1M (1,050,000 tokens). DSH checks the saved window before the next request and compacts long conversations when needed. Fast mode and reasoning effort remain independent.
+
 ## 1.6.15
 
 - DSH 0.3.0-rc.2 now accepts and loads PackyCode without a version exemption. Version 1.6.14 listed only RC1 for the 0.3 line, so RC2 skipped the plugin before it could register its models or settings.

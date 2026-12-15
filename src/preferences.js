@@ -9,7 +9,7 @@
  *   `settings.update(rowId, patch)`, and announced by `loader/volatile-update`.
  *   Only volatile fields are writable there, so the host overrides stay
  *   read-only while web search, model visibility, images, auto review,
- *   route retries/timeouts, composer balance visibility and GPT fast mode
+ *   route retries/timeouts, composer balance visibility and GPT preferences
  *   are editable.
  *
  * @module dsh-packycode-api/preferences

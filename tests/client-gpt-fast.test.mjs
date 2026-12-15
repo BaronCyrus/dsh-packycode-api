@@ -15,6 +15,9 @@ const text = node => (typeof node === 'string' ? node : node.children.map(text).
 
 async function gptFastFixture(t, {
   initialFast = false,
+  initialWindow = '1m',
+  hasWindowSetting = true,
+  hasPane = false,
   writable = true,
   initialModel = 'gpt-6.2-sol',
   initialProvider = 'packycode',
@@ -25,6 +28,12 @@ async function gptFastFixture(t, {
   failUpdate = false,
 } = {}) {
   let gptFastMode = initialFast
+  let gptContextWindow = initialWindow
+  const gptStatus = () => ({ ok: true, value: {
+    writable, gptFastMode, serviceTier: 'priority', ...(hasWindowSetting ? { gptContextWindow } : {}),
+  } })
+  const panes = []
+  let dismissals = 0
   let current = { current: { provider: initialProvider, model: initialModel } }
   const calls = []
   const failures = []
@@ -76,12 +85,13 @@ async function gptFastFixture(t, {
       }
       if (endpoint === 'gpt/status') {
         if (failStatus) return { ok: false, error: { code: 'packycode/request-failed', message: 'Unknown endpoint', details: {} } }
-        return { ok: true, value: { writable, gptFastMode, serviceTier: 'priority' } }
+        return gptStatus()
       }
       if (endpoint === 'gpt/update') {
         if (failUpdate) return { ok: false, error: { code: 'packycode/request-failed', message: 'PackyCode could not save the GPT fast mode setting', details: {} } }
-        gptFastMode = payload.gptFastMode
-        return { ok: true, value: { writable, gptFastMode, serviceTier: 'priority' } }
+        if ('gptFastMode' in payload) gptFastMode = payload.gptFastMode
+        if ('gptContextWindow' in payload) gptContextWindow = payload.gptContextWindow
+        return gptStatus()
       }
       return { ok: false, error: { code: 'packycode/request-failed', message: 'PackyCode fixture: not under test', details: {} } }
     },
@@ -126,12 +136,23 @@ async function gptFastFixture(t, {
     locked,
     ...(withReportFailure ? { reportFailure: message => failures.push(message) } : {}),
   })
+  function Menu() {
+    const [pane, setPane] = react.useState()
+    if (!hasPane) return react.createElement(fastSlot.component, menuProps())
+    const slot = pane ? slots.get(pane.key) : fastSlot
+    return react.createElement(slot.component, {
+      key: pane?.key ?? 'root',
+      ...menuProps(), ...slot.spec.inject('session'),
+      ...(!pane && { openPane(next) { panes.push(structuredClone(next)); setPane(next) } }),
+      dismiss() { dismissals++; setPane(undefined) },
+    })
+  }
 
   await act(async () => {
     root = create(react.createElement('div', null,
       react.createElement(settingsSlot.component, settingsSlot.spec.inject()),
       react.createElement('div', { id: 'model-menu-options' },
-        react.createElement(fastSlot.component, menuProps())),
+        react.createElement(Menu)),
       react.createElement('div', { id: 'composer' },
         react.createElement(balanceSlot.component, balanceSlot.spec.inject('session')))))
   })
@@ -145,6 +166,10 @@ async function gptFastFixture(t, {
   return {
     calls,
     failures,
+    panes,
+    dismissals: () => dismissals,
+    contextButton: () => modelMenu().findAll(node => node.type === 'button' && node.props['data-model-menu-pane'] === 'packycode-gpt-context')[0],
+    choices: () => modelMenu().findAll(node => node.type === 'button' && node.props.role === 'menuitemradio'),
     modelsCard,
     modelMenu,
     composer,
@@ -230,6 +255,7 @@ test('the model menu toggles GPT Fast mode on and off for PackyCode GPT models',
   for (const model of ['gpt-6.1-terra', 'gpt-6.3-astra', 'gpt-6.2-sol']) {
     await fx.selectModel('packycode', model)
     assert.equal(fx.menuSwitches().length, 1, model)
+    assert.ok(fx.contextButton(), model)
   }
   for (const [provider, model] of [
     ['packycode', 'deepseek-flash'],
@@ -237,11 +263,66 @@ test('the model menu toggles GPT Fast mode on and off for PackyCode GPT models',
     ['packycode', 'grok-4.7'],
     ['packycode', 'hy4'],
     ['packycode', 'gemini-4-carbon'],
+    ['packycode', 'gpt-image-2.6-flare'],
     ['openai', 'gpt-6.2-sol'],
   ]) {
     await fx.selectModel(provider, model)
     assert.equal(fx.menuSwitches().length, 0, `${provider}:${model}`)
+    assert.equal(fx.contextButton(), undefined, `${provider}:${model}`)
   }
+})
+
+test('GPT context length opens the host model pane, checks the saved value and leaves Fast mode independent', async t => {
+  const fx = await gptFastFixture(t, { hasPane: true, initialFast: true, showComposerBalance: false })
+  assert.equal(fx.contextButton().props.role, 'menuitem')
+  assert.equal(text(fx.contextButton()), zh.gptContextLabel + '1M')
+  assert.equal(fx.choices().length, 0)
+  await act(async () => fx.contextButton().props.onClick())
+  assert.deepEqual(fx.panes, [{ key: 'packycode-gpt-context', title: zh.gptContextLabel }])
+  assert.equal(fx.menuSwitches().length, 0)
+  assert.deepEqual(fx.choices().map(text), ['272K', '400K', '1M'])
+  assert.deepEqual(fx.choices().map(item => item.props['aria-checked']), [false, false, true])
+  await act(async () => fx.choices()[1].props.onClick())
+  assert.equal(fx.dismissals(), 1)
+  assert.equal(text(fx.contextButton()), zh.gptContextLabel + '400K')
+  assert.equal(fx.menuSwitches()[0].props['aria-checked'], true)
+  await act(async () => fx.menuSwitches()[0].props.onClick())
+  assert.equal(text(fx.contextButton()), zh.gptContextLabel + '400K')
+  await act(async () => fx.contextButton().props.onClick())
+  assert.deepEqual(fx.choices().map(item => item.props['aria-checked']), [false, true, false])
+  await act(async () => fx.choices()[1].props.onClick())
+  assert.equal(fx.dismissals(), 2)
+  assert.deepEqual(fx.calls.filter(call => call.endpoint === 'gpt/update').map(call => call.payload), [
+    { gptContextWindow: '400k' }, { gptFastMode: false },
+  ])
+})
+
+test('hosts without model panes offer the three GPT context lengths inline and sync open menus', async t => {
+  const fx = await gptFastFixture(t, { initialWindow: '400k' })
+  const other = await fx.remountMenu()
+  await act(async () => fx.contextButton().props.onClick())
+  assert.equal(fx.contextButton().props['aria-expanded'], true)
+  await act(async () => fx.choices()[0].props.onClick())
+  assert.equal(fx.choices().length, 0)
+  assert.equal(text(fx.contextButton()), zh.gptContextLabel + '272K')
+  assert.equal(text(other.root.findByProps({ 'data-model-menu-pane': 'packycode-gpt-context' })), zh.gptContextLabel + '272K')
+  await act(async () => fx.contextButton().props.onClick())
+  await act(async () => fx.choices()[2].props.onClick())
+  assert.equal(text(fx.contextButton()), zh.gptContextLabel + '1M')
+})
+
+test('context save errors preserve the checked value and a Fast-only host hides the new row', async t => {
+  for (const withReportFailure of [true, false]) {
+    const fx = await gptFastFixture(t, { hasPane: true, failUpdate: true, withReportFailure })
+    await act(async () => fx.contextButton().props.onClick())
+    await act(async () => fx.choices()[0].props.onClick())
+    assert.equal(fx.dismissals(), 0)
+    assert.equal(fx.choices()[2].props['aria-checked'], true)
+    assert.ok((withReportFailure ? fx.failures : fx.alerts()).some(message => message.includes(zh.gptContextFailed)))
+  }
+  const legacy = await gptFastFixture(t, { hasWindowSetting: false })
+  assert.equal(legacy.contextButton(), undefined)
+  assert.equal(legacy.menuSwitches().length, 1)
 })
 
 test('Model-menu GPT Fast mode toggle stays visible when composer balance display is hidden', async t => {
@@ -253,9 +334,11 @@ test('Model-menu GPT Fast mode toggle stays visible when composer balance displa
 test('Model-menu GPT Fast mode switch respects locked and read-only states, reports failures, and hides when endpoint is absent', async t => {
   const lockedFx = await gptFastFixture(t, { locked: true })
   assert.equal(lockedFx.menuSwitches()[0].props.disabled, true)
+  assert.equal(lockedFx.contextButton().props.disabled, true)
 
   const readOnly = await gptFastFixture(t, { writable: false })
   assert.equal(readOnly.menuSwitches()[0].props.disabled, true)
+  assert.equal(readOnly.contextButton().props.disabled, true)
 
   const failingToast = await gptFastFixture(t, { failUpdate: true, withReportFailure: true })
   await act(async () => failingToast.menuSwitches()[0].props.onClick())
@@ -270,6 +353,7 @@ test('Model-menu GPT Fast mode switch respects locked and read-only states, repo
 
   const unavailable = await gptFastFixture(t, { failStatus: true })
   assert.equal(unavailable.menuSwitches().length, 0)
+  assert.equal(unavailable.contextButton(), undefined)
 })
 
 test('SlotCore places packycode-gpt-fast after agent-team in conversation.input.model.options and stays dormant on hosts without that slot', () => {

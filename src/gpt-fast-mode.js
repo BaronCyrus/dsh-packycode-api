@@ -70,39 +70,3 @@ export function withGptFastModeOptions(options) {
 export function readGptFastMode(preference) {
   return fieldValue(preference?.gptFastMode) === true
 }
-
-/** Read the GPT settings snapshot from preferences. */
-export function readGptSettings(preference) {
-  return {
-    gptFastMode: readGptFastMode(preference),
-  }
-}
-
-export function createGptSettingsController({ readPreference, writePreference, isWritable }) {
-  const current = () => readGptSettings(readPreference?.())
-
-  const status = () => ({
-    writable: isWritable?.() === true,
-    ...current(),
-    serviceTier: GPT_FAST_SERVICE_TIER,
-  })
-
-  return Object.freeze({
-    read: current,
-    status,
-    async update(patch = {}) {
-      if (typeof patch?.gptFastMode !== 'boolean') {
-        throw new Error('That PackyCode GPT fast mode setting must be a boolean')
-      }
-      if (isWritable?.() !== true) {
-        throw new Error('PackyCode settings are not writable in this profile')
-      }
-      try {
-        await writePreference({ gptFastMode: patch.gptFastMode })
-      } catch {
-        throw new Error('PackyCode could not save the GPT fast mode setting')
-      }
-      return status()
-    },
-  })
-}

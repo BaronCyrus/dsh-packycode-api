@@ -8,13 +8,13 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 import {
-  composeEntries, Context, createUserMessage, evaluatePluginCompatibility, getDshRuntimeVersion,
+  BasicCompactionEngine, composeEntries, Context, createUserMessage, evaluatePluginCompatibility, getDshRuntimeVersion,
   hostRequire, LlmRuntime, loadProfileDirectory, NativeToolRegistry, ToolRuntime,
 } from 'packycode-host-v030-fixture'
 import manifest from '../package.json' with { type: 'json' }
 import compatibility from '../compatibility.json' with { type: 'json' }
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
-import { responsesStream } from './fixtures/responses.mjs'
+import { messageItem, responsesStream } from './fixtures/responses.mjs'
 import { fakeCredentials } from './helpers.mjs'
 
 const runtimeVersion = getDshRuntimeVersion()
@@ -59,11 +59,11 @@ test(`DSH ${runtimeVersion} loads the PackyCode profile bundle without an exempt
   assert.deepEqual(composeEntries(profile.layers.map(layer => layer.patches)), [{ id: 'packycode-api', name: manifest.name }])
 })
 
-async function route(t, { attachments, claudeCli } = {}) {
+async function route(t, { attachments, claudeCli, getGptContextWindow } = {}) {
   const ring = new plugin.PackyCodeKeyRing(fakeCredentials())
   const failed = []
   const adapter = plugin.createRouteAdapter({
-    ring, resolveAttachments: () => attachments, claudeCli,
+    ring, resolveAttachments: () => attachments, claudeCli, getGptContextWindow,
     keys: {
       active: () => ring.activeKey(), forRequest: (_model, key) => key,
       onKeyFailure: kind => failed.push(kind),
@@ -75,7 +75,7 @@ async function route(t, { attachments, claudeCli } = {}) {
   const llm = new LlmRuntime(ctx)
   llm.registerAdapter(['packycode'], adapter)
   t.after(() => ctx.fiber.dispose())
-  return { adapter, llm, failed }
+  return { adapter, llm, failed, ctx }
 }
 
 async function send(prepared, content = []) {
@@ -93,6 +93,85 @@ test(`DSH ${runtimeVersion} prepares calls for every catalog model`, async t => 
     assert.equal(prepared.config.model, model)
     assert.equal(prepared.config.provider, 'packycode')
   }
+})
+
+test(`DSH ${runtimeVersion} compacts a long GPT chat before the next message after switching from 1M to 400K`, async t => {
+  let preference = {}
+  const settings = plugin.createGptSettingsController({
+    readPreference: () => preference, isWritable: () => true,
+    writePreference: async patch => { preference = { ...preference, ...patch } },
+  })
+  const rpc = plugin.createPackyCodeRpc({ gptSettings: settings })
+  const { ctx, llm } = await route(t, { getGptContextWindow: () => settings.read().gptContextWindow })
+  const config = { provider: 'packycode', model: 'gpt-6.2-sol' }
+  const user = text => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+  // Use the real pre-step listener, summarizer and pi-ai route. Only the
+  // session log, token prices and gateway responses are local fixtures.
+  const events = [
+    { seq: 0, type: 'user/message', data: user('old-history ' + 'a'.repeat(1_470_000)) },
+    { seq: 1, type: 'user/message', data: user('recent-history') },
+    { seq: 2, type: 'turn/start', data: { turn: 2 } },
+  ]
+  const session = {
+    id: 'long-chat', surface: { nodes: [0, 1], replaceGeneration: 0 },
+    get seq() { return events.length },
+    requestHeader: () => ({ config }),
+    eventAt: seq => events[seq], deriveEventMessage: event => event.data, toolHistory: () => [],
+    append(type, data, { surfaceOp } = {}) {
+      const event = { seq: events.length, type, data }
+      events.push(event)
+      if (surfaceOp?.op === 'replace') {
+        const nodes = this.surface.nodes
+        const start = nodes.indexOf(surfaceOp.startSeq)
+        nodes.splice(start, nodes.indexOf(surfaceOp.endSeq) - start + 1, event.seq)
+        this.surface.replaceGeneration++
+      }
+      return event
+    },
+  }
+  ctx.provide('tokenMeter', {
+    estimateMessage: () => 100,
+    measure() {
+      const nodes = session.surface.nodes.map(seq => {
+        const tokens = [420_000, 80_000][seq] ?? 100
+        return { seq, tokens, heuristicTokens: tokens }
+      })
+      return { nodes, totalTokens: nodes.reduce((sum, node) => sum + node.tokens, 0) }
+    },
+  })
+  ctx.provide('sessionProjections', { register: () => ({ stateOf: () => config }) })
+  ctx.provide('sessions', {})
+  new BasicCompactionEngine(ctx)
+  const bodies = []
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    bodies.push(await new Request(input, init).json())
+    return responsesStream([messageItem(bodies.length === 1 ? 'short-checkpoint' : 'answer')])
+  })
+  const preStep = () => ctx.waterfall('agent/pre-step', {
+    agent: { session }, signal: new AbortController().signal, modelSelection: config,
+  }, () => Promise.resolve())
+  await preStep()
+  assert.equal(bodies.length, 0, '500K fits at the default window')
+  assert.equal((await rpc('gpt/update', { gptContextWindow: '400k' })).ok, true)
+  assert.equal(bodies.length, 0, 'changing the preference alone must not compact')
+  await preStep()
+  assert.equal(bodies.length, 1)
+  assert.ok(JSON.stringify(bodies[0].input).includes('old-history'))
+  assert.ok(bodies[0].max_output_tokens > 1000, 'the summary still has room above the new 400K budget')
+  assert.equal(events.at(-1).type, 'compaction/end')
+  const prepared = await llm.prepareCall(config)
+  assert.equal(prepared.context.contextWindow, 400_000)
+  const history = session.surface.nodes.map(seq => events[seq].data)
+  assert.equal(history[0].source.kind, 'compact-checkpoint')
+  for await (const chunk of prepared.stream({ ...prepared.config, sessionId: session.id, messages: [...history, user('next-message')] })) {
+    if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+  }
+  assert.equal(bodies.length, 2)
+  const sent = JSON.stringify(bodies[1].input)
+  assert.match(sent, /short-checkpoint.*recent-history.*next-message/u)
+  assert.doesNotMatch(sent, /old-history/u)
+  await preStep()
+  assert.equal(bodies.length, 2, 'the shortened history does not trigger another compaction')
 })
 
 test(`DSH ${runtimeVersion} budgets 768 KiB per image for every catalog model`, async t => {
@@ -211,12 +290,14 @@ test(`DSH ${runtimeVersion} registers settings and composer controls with the Re
     'settings.section': { kind: 'list', scope: 'root' },
     'conversation.input.right': { kind: 'list', scope: 'session' },
     'conversation.input.model.options': { kind: 'list', scope: 'session' },
+    'conversation.input.model.pane': { kind: 'keyed', scope: 'session' },
   } }, () => null)
   const fiber = await ctx.plugin({ ...modules.get('dsh-packycode-api/client'), name: 'packycode-client' })
   await Promise.all([...ctx.registry.values()].flatMap(runtime => [...runtime.fibers].map(child => child.await())))
   assert.equal(slots.entries('settings.section')[0]?.options.id, 'packycode-api')
   assert.equal(slots.entries('conversation.input.right')[0]?.options.id, 'packycode-api-balance')
   assert.equal(slots.entries('conversation.input.model.options')[0]?.options.id, 'packycode-gpt-fast')
+  assert.equal(slots.entries('conversation.input.model.pane')[0]?.options.key, 'packycode-gpt-context')
   await fiber.dispose()
   assert.equal(slots.entries('settings.section').length, 0)
 })

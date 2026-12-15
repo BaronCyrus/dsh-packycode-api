@@ -16,6 +16,8 @@ import { ANTIGRAVITY_MODELS, GEMINI_GROUP } from './antigravity-models.js'
 import { compareSemver } from './semver.js'
 import { en, zh } from './client-copy.js'
 import { STYLE } from './client-style.js'
+import { isGptResponsesModel } from './gpt-fast-mode.js'
+import { GPT_CONTEXT_WINDOWS } from './gpt-settings.js'
 import { installImagePresentation, PackyCodeImagesCard, PackyCodeImageShortcut } from './client-images.jsx'
 import { fill, KeyBalance, QuotaHover } from './client-balance.jsx'
 import { KeyRenameForm, useKeyRename } from './client-key-rename.jsx'
@@ -72,7 +74,7 @@ function clearMessage(error) {
   return text.length > 200 ? text.slice(0, 200) : text
 }
 
-const isGptModel = id => typeof id === 'string' && id.startsWith('gpt-') && !id.startsWith('gpt-image-')
+const GPT_CONTEXT_PANE = 'packycode-gpt-context'
 
 function notifyWindow(name) {
   if (typeof window.dispatchEvent !== 'function') return
@@ -82,7 +84,7 @@ function notifyWindow(name) {
 /** Last host-confirmed GPT settings snapshot per RPC instance, avoiding flicker when reopening the model menu. */
 const gptStateCache = new WeakMap()
 
-function useGptFastState(rpc, enabled = true) {
+function useGptSettings(rpc, enabled, reportFailure) {
   const call = useCaller(rpc, CHANNEL)
   const [state, setState] = react.useState(() => (enabled ? gptStateCache.get(rpc) : undefined))
   const [unavailable, setUnavailable] = react.useState(false)
@@ -103,8 +105,8 @@ function useGptFastState(rpc, enabled = true) {
     const read = () => {
       const current = ++generation.current
       call('gpt/status').then(value => {
-        gptStateCache.set(rpc, value)
         if (live && generation.current === current) {
+          gptStateCache.set(rpc, value)
           setUnavailable(false)
           setState(value)
         }
@@ -124,22 +126,24 @@ function useGptFastState(rpc, enabled = true) {
     }
   }, [call, rpc, enabled])
 
-  const update = (next, onFailure) => {
+  const update = (patch, failureLabel, onSaved) => {
     if (busy || state?.writable !== true) return
     const current = ++generation.current
     setBusy(true)
     setError(undefined)
-    call('gpt/update', { gptFastMode: next })
+    call('gpt/update', patch)
       .then(value => {
         gptStateCache.set(rpc, value)
-        if (generation.current !== current) return
-        setState(value)
+        if (generation.current === current) {
+          setState(value)
+          onSaved?.()
+        }
         notifyWindow('packycode-gpt-updated')
       })
       .catch(failure => {
-        const message = clearMessage(failure)
+        const message = `${failureLabel}: ${clearMessage(failure)}`
         if (generation.current === current) {
-          if (typeof onFailure === 'function') onFailure(message)
+          if (typeof reportFailure === 'function') reportFailure(message)
           else setError(message)
         }
       })
@@ -1529,22 +1533,67 @@ function MenuInfoTip({ label, description }) {
   )
 }
 
-function PackyCodeGptFastOption({ rpc, t, directory, locked, reportFailure }) {
+function GptContextChoices({ t, value, disabled, onSelect }) {
+  const noteId = react.useId()
+  return (
+    <div role="menu" aria-label={t('gptContextLabel')} aria-describedby={noteId}>
+      {GPT_CONTEXT_WINDOWS.map(id => (
+        <button
+          key={id}
+          type="button"
+          role="menuitemradio"
+          className="pkc-menu-option pkc-menu-choice"
+          aria-checked={id === value}
+          autoFocus={id === value}
+          disabled={disabled}
+          onClick={() => onSelect(id)}
+        >
+          {id.toUpperCase()}
+          {id === value && (
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="m2.5 7 3 3 6-6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </button>
+      ))}
+      <p className="pkc-note pkc-menu-note" id={noteId}>{t('gptContextNote')}</p>
+    </div>
+  )
+}
+
+function PackyCodeGptOptions({ rpc, t, directory, locked, reportFailure, openPane, dismiss, contextPane = false }) {
   const snapshot = react.useSyncExternalStore(
     listener => directory.subscribe(listener),
     () => directory.getSnapshot(),
   )
-  const enabled = snapshot?.current?.provider === PROVIDER && isGptModel(snapshot?.current?.model)
-  const { state, unavailable, busy, error, update } = useGptFastState(rpc, enabled)
+  const enabled = snapshot?.current?.provider === PROVIDER && isGptResponsesModel(snapshot.current.model)
+  const { state, unavailable, busy, error, update } = useGptSettings(rpc, enabled, reportFailure)
+  const [expanded, setExpanded] = react.useState(false)
 
   if (!enabled || unavailable) return null
   const fast = state?.gptFastMode === true
   const disabled = locked === true || busy || state?.writable !== true
   const label = t('gptFastMenuLabel')
-  const onToggle = next => {
+  const selected = state?.gptContextWindow
+  const title = t('gptContextLabel')
+  const inline = typeof openPane !== 'function'
+  const showChoices = () => {
     if (disabled) return
-    update(next, typeof reportFailure === 'function' ? message => reportFailure(`${t('gptFastFailed')}: ${message}`) : undefined)
+    if (inline) setExpanded(open => !open)
+    else openPane({ key: GPT_CONTEXT_PANE, title })
   }
+  const choose = next => {
+    if (disabled) return
+    const close = () => {
+      setExpanded(false)
+      dismiss?.()
+    }
+    if (next === selected) close()
+    else update({ gptContextWindow: next }, t('gptContextFailed'), close)
+  }
+  const failure = error !== undefined && <p className="pkc-error pkc-menu-error" role="alert">{error}</p>
+  const choices = <GptContextChoices t={t} value={selected} disabled={disabled} onSelect={choose} />
+  if (contextPane) return <>{choices}{failure}</>
   return (
     <>
       <div className="pkc-menu-option">
@@ -1557,10 +1606,29 @@ function PackyCodeGptFastOption({ rpc, t, directory, locked, reportFailure }) {
           checked={fast}
           disabled={disabled}
           aria-label={label}
-          onChange={onToggle}
+          onChange={next => update({ gptFastMode: next }, t('gptFastFailed'))}
         />
       </div>
-      {error !== undefined && <p className="pkc-error pkc-menu-error" role="alert">{`${t('gptFastFailed')}: ${error}`}</p>}
+      {GPT_CONTEXT_WINDOWS.includes(selected) && (
+        <button
+          type="button"
+          role="menuitem"
+          className="pkc-menu-option pkc-menu-choice"
+          data-model-menu-pane={GPT_CONTEXT_PANE}
+          aria-haspopup="menu"
+          aria-expanded={inline ? expanded : undefined}
+          disabled={disabled}
+          onClick={showChoices}
+        >
+          <span>{title}</span>
+          <span className="pkc-menu-value">{selected.toUpperCase()}</span>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="m4.5 2.5 3.5 3.5-3.5 3.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
+      {inline && expanded && choices}
+      {failure}
     </>
   )
 }
@@ -1604,17 +1672,24 @@ export function apply(ctx) {
 
 function registerComposerSlots(ctx, connection, call, t) {
   installGeminiTerminalReview(ctx, call, t)
+  const gptMenuProps = sessionId => ({
+    rpc: connection.rpc,
+    t,
+    directory: ctx.modelDirectories.directoryFor(sessionId).store,
+  })
   ctx.slots.inject('conversation.input.model.options', () => ctx.slots.register({
     name: 'conversation.input.model.options',
     id: 'packycode-gpt-fast',
     order: 10,
     locale: NS,
-    inject: sessionId => ({
-      rpc: connection.rpc,
-      t,
-      directory: ctx.modelDirectories.directoryFor(sessionId).store,
-    }),
-  }, PackyCodeGptFastOption))
+    inject: gptMenuProps,
+  }, PackyCodeGptOptions))
+  ctx.slots.inject('conversation.input.model.pane', () => ctx.slots.register({
+    name: 'conversation.input.model.pane',
+    key: GPT_CONTEXT_PANE,
+    locale: NS,
+    inject: sessionId => ({ ...gptMenuProps(sessionId), contextPane: true }),
+  }, PackyCodeGptOptions))
   ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
     name: 'conversation.input.right',
     id: 'packycode-api-balance',
