@@ -56,7 +56,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize') result(id, { protocolVersion: 1 })
   if (method === 'session/new') {
     assert.deepEqual(params.mcpServers, [])
-    result(id, { sessionId, modes: { currentModeId: 'default' }, models: { currentModelId: selected, availableModels: ids.map(modelId => ({ modelId })) }, configOptions: configOptions() })
+    // agy 1.5.32 advertises its own built-in orchestrator alongside the isolated models.
+    const extra = [{ modelId: 'gemini-pro-orchestrator' }]
+    result(id, { sessionId, modes: { currentModeId: 'default' }, models: { currentModelId: selected, availableModels: [...ids.map(modelId => ({ modelId })), ...extra] }, configOptions: configOptions() })
   }
   if (method === 'session/set_config_option') {
     assert.equal(params.configId, 'thought_level')

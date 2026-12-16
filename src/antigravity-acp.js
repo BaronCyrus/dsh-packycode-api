@@ -182,7 +182,9 @@ export async function openAntigravitySession({ binary, apiKey, model, effort, pu
     if (hello?.protocolVersion !== 1) throw new Error('Antigravity CLI requires ACP v1.')
     const session = await call('session/new', { cwd: workspace, mcpServers: [] })
     const available = session?.models?.availableModels
-    if (!session?.sessionId || session.models?.currentModelId !== selected || !Array.isArray(available) || available.length !== modelIds.length
+    // agy 1.5.32 also advertises its built-in gemini-pro-orchestrator model, so
+    // the session only has to contain every isolated model, not exactly those.
+    if (!session?.sessionId || session.models?.currentModelId !== selected || !Array.isArray(available)
       || !modelIds.every(id => available.some(item => item.modelId === id))) {
       throw new Error('Antigravity CLI did not load the isolated PackyCode model configuration.')
     }
