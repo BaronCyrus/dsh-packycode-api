@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.2
+
+- Restored PackyCode settings and models on DSH 0.3.0-rc.3. The previous plugin manifest listed only RC1 and RC2, so RC3 skipped the plugin before startup.
+- The DSH peer range now covers all 0.3.0 release candidates starting at RC1. The final 0.3.0 release remains outside the range. The compatibility tests use the RC3 loader and check both a later candidate and the range boundaries.
+
 ## 1.7.1
 
 - Fixed Gemini chats and session titles failing to start with Antigravity CLI 1.5.32. The CLI now lists its built-in `gemini-pro-orchestrator` alongside the configured models. PackyCode accepts additional entries while still checking the selected model, all configured variants and the reported thinking level. Thanks to p1nguo2872 for [#6](https://github.com/BaronCyrus/dsh-packycode-api/pull/6).
