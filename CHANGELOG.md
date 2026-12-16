@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+
+- Fixed Gemini chats and session titles failing to start with Antigravity CLI 1.5.32. The CLI now lists its built-in `gemini-pro-orchestrator` alongside the configured models. PackyCode accepts additional entries while still checking the selected model, all configured variants and the reported thinking level. Thanks to p1nguo2872 for [#6](https://github.com/BaronCyrus/dsh-packycode-api/pull/6).
+
 ## 1.7.0
 
 - The PackyCode GPT model menu now offers 272K, 400K and 1M context lengths. The default remains 1M (1,050,000 tokens). DSH checks the saved window before the next request and compacts long conversations when needed. Fast mode and reasoning effort remain independent.
