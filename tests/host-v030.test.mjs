@@ -45,13 +45,22 @@ test('the DSH installer accepts the declared hosts without a version exemption',
   }
 })
 
-test('the manifest admits later 0.3.0 release candidates without opening other release lines', () => {
-  // DSH checks these peers before loading any plugin code. Exercise its parser,
-  // including a hypothetical later RC so an exact list cannot regress silently.
-  for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.99']) {
+test('DSH admits earlier hosts and the 0.3 series starting with 0.3.0-rc.1', () => {
+  // DSH checks these peers before loading any plugin code. Use its own parser
+  // for simulated releases, including prereleases of later patches.
+  for (const version of [
+    '0.1.5-rc.1', '0.2.0', '0.2.99', '0.3.0-rc.1', '0.3.0-rc.99',
+    '0.3.0', '0.3.1-rc.1', '0.3.1', '0.3.99',
+  ]) {
     assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version)
   }
-  for (const version of ['0.3.0-alpha.1', '0.3.0-rc.0', '0.3.0', '0.3.1-rc.1', '0.4.0']) {
+})
+
+test('DSH rejects hosts below the existing minimum, early 0.3 previews and 0.4 or later', () => {
+  for (const version of [
+    '0.1.5-rc.0', '0.3.0-alpha.1', '0.3.0-rc.0',
+    '0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.4.1',
+  ]) {
     assert.equal(evaluatePluginCompatibility(manifest, {}, version)?.exempted, false, version)
   }
 })

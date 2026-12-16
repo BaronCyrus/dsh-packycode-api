@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.3
+
+- Extended the declared DSH compatibility range from 0.3.0-rc.1 through the entire 0.3.x series, including 0.3.0 and subsequent patches. Earlier supported versions remain in range. DSH 0.4 prereleases and stable releases remain outside it.
+- Added regression tests using the DSH 0.3.0-rc.3 compatibility checker with simulated version numbers. The latest runtime tested remains 0.3.0-rc.3.
+
 ## 1.7.2
 
 - Restored PackyCode settings and models on DSH 0.3.0-rc.3. The previous plugin manifest listed only RC1 and RC2, so RC3 skipped the plugin before startup.
