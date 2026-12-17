@@ -19,6 +19,30 @@ function localTime(iso) {
 
 const messageOf = failure => (failure instanceof Error ? failure.message : String(failure))
 
+const STAGES = { startup: 'codexStartup', 'before-tool': 'codexBeforeTool', 'tool-started': 'codexDuringTool', 'after-tool': 'codexAfterTool' }
+const REASONS = { 'client-policy': 'codexPolicy', 'plan-access': 'codexPlanAccess', 'test-message': 'codexTestMessage', forbidden: 'codexForbidden' }
+const PURPOSES = { chat: 'codexChat', 'session-title': 'codexTitle', 'auto-review': 'codexReview', compaction: 'codexCompaction' }
+
+function CodexIncidents({ events, t }) {
+  if (!events?.length) return null
+  return <div className="pkc-callout">
+    <b>{t('codexDiagnosis')}</b>
+    <p className="pkc-note">{t('codexDiagHint')}</p>
+    {[...events].reverse().map((event, i) => <div key={i} className="pkc-codex-event">
+      <div className="pkc-status">
+        {Object.hasOwn(PURPOSES, event.purpose) && <b>{t(PURPOSES[event.purpose])}</b>}
+        <span className="pkc-chip" data-tone={event.retry ? 'neutral' : 'danger'}>
+          {[event.status && 'HTTP ' + event.status, event.retry && t('codexRetry'), REASONS[event.kind] && t(REASONS[event.kind])].filter(Boolean).join(' · ')}
+        </span>
+        {STAGES[event.stage] && <span>{t(STAGES[event.stage])}</span>}
+      </div>
+      <div className="pkc-meta">{[localTime(event.time), event.model, event.reasoningEffort, event.serviceTier,
+        event.groups?.join(' / '), event.cliVersion && 'Codex ' + event.cliVersion, event.transport].filter(Boolean).join(' · ')}</div>
+      {event.requestId && <span className="pkc-mono">Request ID {event.requestId}</span>}
+    </div>)}
+  </div>
+}
+
 export function DiagnosticsCard({ call, t }) {
   const [sessions, setSessions] = react.useState()
   const [selected, setSelected] = react.useState('')
@@ -49,7 +73,7 @@ export function DiagnosticsCard({ call, t }) {
     setError(undefined)
     setCopied(undefined)
     call('diagnostics/session', { sessionId: selected })
-      .then(value => { if (mounted.current) setReport(JSON.stringify(value, null, 2)) })
+      .then(value => { if (mounted.current) setReport({ text: JSON.stringify(value, null, 2), codex: value.codex }) })
       .catch(failure => { if (mounted.current) setError(messageOf(failure)) })
       .finally(() => { if (mounted.current) setBusy(false) })
   }
@@ -67,7 +91,7 @@ export function DiagnosticsCard({ call, t }) {
       selectAll()
       return
     }
-    clipboard.writeText(report).then(() => { if (mounted.current) setCopied('copied') }, selectAll)
+    clipboard.writeText(report.text).then(() => { if (mounted.current) setCopied('copied') }, selectAll)
   }
 
   const label = item => [localTime(item.createdAt), item.folder ?? t('diagNoFolder'), item.live ? t('diagLive') : undefined].filter(Boolean).join(' · ')
@@ -91,7 +115,8 @@ export function DiagnosticsCard({ call, t }) {
       </button>
     </div>}
     {report !== undefined && <>
-      <textarea ref={area} className="pkc-input pkc-mono pkc-diag-text" readOnly rows={14} value={report} aria-label={t('diagReport')} />
+      <CodexIncidents events={report.codex} t={t} />
+      <textarea ref={area} className="pkc-input pkc-mono pkc-diag-text" readOnly rows={14} value={report.text} aria-label={t('diagReport')} />
       <div className="pkc-form">
         <button className="pkc-btn" type="button" onClick={copy}>{copied === 'copied' ? t('diagCopied') : t('diagCopy')}</button>
         {copied === 'selected' && <span className="pkc-note">{t('diagSelected')}</span>}

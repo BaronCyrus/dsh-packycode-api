@@ -136,7 +136,7 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
  *   reader, the stored secrets to redact, this package's manifest URL, and
  *   the network log.
  */
-export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secrets = async () => [], ownPackageJsonUrl, network }) {
+export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secrets = async () => [], ownPackageJsonUrl, network, codexEvents }) {
   const query = () => {
     const service = sessionQuery?.()
     if (typeof service?.listSessions !== 'function') throw new Error('PackyCode diagnostics need DSH session history, which this runtime does not provide')
@@ -210,6 +210,7 @@ export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secr
       }
       const record = (await query().listSessions(signal)).find(item => item?.header?.id === sessionId)
       const secretList = await secrets()
+      const codex = record && codexEvents?.(sessionId)
       return {
         format: DIAGNOSTICS_FORMAT,
         generatedAt: new Date().toISOString(),
@@ -222,6 +223,7 @@ export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secr
         }),
         keys: await keys(),
         ...summarizeSessionEvents(events, { secrets: secretList }),
+        ...(codex?.length ? { codex } : {}),
         network: await networkOf(secretList),
       }
     },

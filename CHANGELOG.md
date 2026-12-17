@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.8.0
+
+- Removed GPT-6.1 Terra from the model catalog, coverage display and GPT controls following repeated client-policy refusals. Select a supported model to continue an existing Terra conversation. The plugin leaves the saved conversation unchanged.
+- Sol and Astra now generate and refresh GPT session titles with GPT-6.2 Sol at low effort and standard speed on both the CLI and HTTP routes. The foreground chat retains its selected model, effort and Fast mode.
+- Codex policy errors identify the app-server integration. Diagnostics include the effective reasoning effort and service tier for the affected turn. The macOS coding comparison accepts Sol or Astra at High effort (`node scripts/codex-coding-check.mjs --model gpt-6.2-sol --rounds 1`). Each pair consumes live gateway quota.
+- Fixed switching into plan mode mid-conversation on DSH 0.3. The adapter can insert system reminders as additional user rows. The CLI input now omits these rows while keeping real messages and attachments aligned.
+- Codex approvals show the action and workspace before the reason. Desktop diagnostics distinguish chat, session titles, auto review and compaction when reporting gateway refusals.
+- Added a Codex CLI settings card for detection, installation, updates, custom paths and process counts. Chat picks up a changed installation on the next turn. The key list and balance tooltip identify the GPT route.
+- Codex command cards show the exit code, duration, working directory and output. File cards display applied multi-file diffs including renames. Use `node scripts/codex-tool-check.mjs --with-edit` after building to check the receipt against a real file in a disposable workspace.
+- Session diagnostics now separate Codex gateway refusals from CLI retry notices. The host keeps the latest ten events per session within a 128-event in-memory history, with no commands, chat content or credentials.
+- GPT chats on `codex` and `codex-sale` now use the local official Codex CLI app-server. The selected plugin key, workspace, DSH permission preset and native thread stay bound to the initiating session. Other GPT groups retain the HTTP route.
+- The composer shows the GPT route. DSH displays completed Codex actions, handles permission requests and questions, and stops automatic replay after a native action starts. A gateway client refusal leaves the key enabled. Run `node scripts/codex-tool-check.mjs` after building to verify two turns with a temporary read-only fixture.
+- Official Codex client refusals retain a validated gateway request ID when available and flag completed tool actions. For a live comparison of the official CLI, isolated app-server and built DSH route, run `node scripts/codex-tool-check.mjs --compare --with-native --rounds 3`. Each run consumes gateway quota.
+- To compare the two app-server paths alone, run `node scripts/codex-tool-check.mjs --server-pair --rounds 10` after a build. Each pair uses a shared read-only fixture and separate CLI homes. The check compares launch settings, thread settings and the sequence of local requests in memory. It reports timings and counters without persisting prompts or credentials.
+
 ## 1.7.3
 
 - Extended the declared DSH compatibility range from 0.3.0-rc.1 through the entire 0.3.x series, including 0.3.0 and subsequent patches. Earlier supported versions remain in range. DSH 0.4 prereleases and stable releases remain outside it.

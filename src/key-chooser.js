@@ -115,6 +115,7 @@ export function createKeyChooser({ ring, groups, onRotated, onSelected, logger, 
     covers,
     active,
     awaitGroups,
+    groupsOf: id => groups.groupsOf?.(id),
 
     /** The ring id of the key material a request carries, as of the last resolution. */
     idOf: key => (typeof key === 'string' ? idByKey.get(key) : undefined),

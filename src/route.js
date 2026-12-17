@@ -11,13 +11,15 @@ import { isOfficialReviewRequest } from './auto-review.js'
 import { GEMINI_REVIEW_TOOL } from './antigravity-review.js'
 import { ANTIGRAVITY_MODELS, GEMINI_TITLE, isAntigravityModel } from './antigravity-models.js'
 import { isClaudeModel } from './claude-transport.js'
+import { CODEX_TOOL } from './codex-agent.js'
+import { codexContinuation } from './codex-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
 import { DEFAULT_REASONING_LEVEL, DISPLAY_NAME, PLUGIN_ID, PROVIDER } from './constants.js'
 import {
   classifyTestMessagePolicy, classifyUpstreamServerError, classifyUpstreamStreamInterruption,
   INVALID_KEY_FAILURE, QUOTA_FAILURE, TEST_MESSAGE_POLICY_CODE,
 } from './failures.js'
-import { isGptResponsesModel } from './gpt-fast-mode.js'
+import { GPT_TITLE, isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { gptContextLimit } from './gpt-settings.js'
 import { createPackyCodeProvider, guardKeyRotation } from './provider.js'
 import { currentRequest, withRequestContext } from './request-context.js'
@@ -47,7 +49,6 @@ const REQUEST_LIMITS = Object.freeze({
 /** Models that use a smaller model from the same family for session titles. */
 const TITLE_MODELS = Object.freeze({
   'deepseek-v4-pro': 'deepseek-flash',
-  'gpt-6.3-astra': 'gpt-6.2-sol',
   'claude-fable-5-2': 'claude-haiku-5-5',
   'claude-opus-5-5': 'claude-haiku-5-5',
   'claude-sonnet-5-5': 'claude-haiku-5-5',
@@ -56,6 +57,9 @@ const TITLE_MODELS = Object.freeze({
 /** A title describes the preceding conversation; it must not implement its task. */
 function titleRequest(options) {
   if (options.purpose !== 'session-title') return options
+  if (isGptResponsesModel(options.model)) return {
+    ...options, model: GPT_TITLE.model, reasoningEffort: GPT_TITLE.effort, tools: [],
+  }
   if (isAntigravityModel(options.model)) return {
     ...options, model: GEMINI_TITLE.model, reasoningEffort: GEMINI_TITLE.effort,
   }
@@ -72,8 +76,7 @@ function titleRequest(options) {
 
 /**
  * The official reviewer asks for `temperature: 0`, but some models behind the
- * gateway reject that field outright (GPT-6.1 Terra, for example, answers
- * `Unsupported parameter: temperature`), which fails the whole review. A
+ * gateway reject that field with `Unsupported parameter: temperature`. A
  * review's answer does not depend on sampling, so the route drops it for the
  * official review requests — DSH 0.2.2 marks them `purpose: 'auto-review'`,
  * older ones are recognized by their fixed policy prompt.
@@ -199,17 +202,32 @@ function workingDirectoryOf(resolveWorkingDirectory, sessionId) {
  * Each request resolves the active key, then runs on the key the chooser picks
  * for its model; a key-level failure in the stream moves that key aside. A
  * Claude request on a key whose group only serves the official client is sent
- * by the Claude Code CLI. The Gemini group runs its models in Antigravity.
+ * by the Claude Code CLI. GPT keys in Codex groups use the official app-server.
+ * The Gemini group runs its models in Antigravity.
  * @param options - the key ring and chooser, the session id used when a caller
  *   supplies none, the attachment store image input is read from, an optional
  *   synchronous resolver for the initiating session's exact cwd, and the
- *   optional Claude Code CLI transport selector.
+ *   optional Claude, Codex and Antigravity transports.
  * @returns a `PiAiAdapter` serving the `packycode` route.
  */
-export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, getGptContextWindow, claudeCli, antigravity }) {
+export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttachments, resolveWorkingDirectory, isModelVisible = () => true, getRouteSettings, getGptFastMode, getGptContextWindow, claudeCli, codex, antigravity }) {
   const contextLimit = model => isGptResponsesModel(model) ? gptContextLimit(getGptContextWindow?.()) : undefined
   const raw = createPackyCodeProvider({
     claudeCli,
+    codexCli: codex && {
+      stream: codex.stream,
+      choose(apiKey) {
+        const request = currentRequest()
+        const groups = keys.groupsOf(keys.idOf(apiKey))
+        if (!groups?.length) throw new Error('尚未读取 GPT Key 分组。请在设置 → PackyCode 刷新分组。 / Refresh the GPT key groups in PackyCode settings.')
+        if (usesCodexCli(groups)) return true
+        if (!request?.purpose && request?.sessionId) {
+          void codex.closeSession(request.sessionId)
+          if (codexContinuation(request.messages)) throw new Error('Codex CLI group changed during a tool call. Send a new message.')
+        }
+        return false
+      },
+    },
     antigravity,
     // Session titles run in the background; leave them at standard pricing.
     gptFastMode: () => getGptFastMode?.() === true && currentRequest()?.purpose !== 'session-title',
@@ -273,12 +291,13 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
    */
   const inContext = (options, send, limit) => {
     const gemini = isAntigravityModel(options.model) ? ANTIGRAVITY_MODELS[options.model] : undefined
+    const gpt = codex && isGptResponsesModel(options.model)
     const clarified = clarifyWorkingDirectory(withoutReviewTemperature(options), resolveWorkingDirectory)
     const cwd = workingDirectoryOf(resolveWorkingDirectory, options.sessionId)
     const checkpoint = isClaudeModel(options.model) && Array.isArray(options.messages)
       ? options.messages.findLast(message => message?.role === 'user' && message.source?.kind === 'compact-checkpoint')?.source.compactionId
       : undefined
-    const officialGeminiReview = gemini && (!options.purpose || options.purpose === 'auto-review') && isOfficialReviewRequest(options)
+    const officialReview = (gemini || gpt) && (!options.purpose || options.purpose === 'auto-review') && isOfficialReviewRequest(options)
     // From DSH 0.3 the adapter prioritizes the HTTP status over a rewritten
     // message. Carry this stream's own decisions across that conversion,
     // keeping the response status, retry delay and request ID intact.
@@ -290,8 +309,14 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       model: options.model,
       ...(options.purpose === undefined && limit !== undefined ? { gptContextLimit: limit } : {}),
       ...(gemini ? { messages: options.messages, reviewTool: Array.isArray(options.tools) && options.tools.some(tool => tool?.name === GEMINI_REVIEW_TOOL) } : {}),
+      ...(gpt ? {
+        messages: options.messages, reasoningEffort: options.reasoningEffort,
+        hasTools: Array.isArray(options.tools) && options.tools.length > 0,
+        codexTool: options.tools?.some(tool => tool.name === CODEX_TOOL),
+        exitPlanTool: options.tools?.some(tool => tool.name === 'exit_plan_mode'),
+      } : {}),
       ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-      ...(officialGeminiReview ? { purpose: 'auto-review', reviewSystem: options.system } : {}),
+      ...(officialReview ? { purpose: 'auto-review', reviewSystem: options.system } : {}),
       ...(options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(typeof checkpoint === 'string' ? { checkpoint } : {}),
@@ -300,7 +325,8 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     // Fixed-preset models can have an old effort saved in a session. Neon takes
     // its requested effort through the adapter, which validates it against the catalog.
     const routed = gemini && options.purpose !== 'session-title' && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
-      ? { ...clarified, reasoningEffort: gemini.defaultEffort } : clarified
+      ? { ...clarified, reasoningEffort: gemini.defaultEffort }
+      : context.codexTool ? { ...clarified, tools: clarified.tools.filter(tool => tool.name !== CODEX_TOOL) } : clarified
     return classifyRouteFailures(withRequestContext(context, send(routed)), failureCodes)
   }
 
@@ -327,11 +353,12 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     async prepareCall(provider, model, signal) {
       const limit = contextLimit(model)
       const prepared = await super.prepareCall(provider, model, signal)
-      const title = TITLE_MODELS[model]
+      const routeTitle = isGptResponsesModel(model) || isAntigravityModel(model)
+        || TITLE_MODELS[model] !== undefined || model === 'claude-haiku-5-5'
       return {
         ...prepared,
         model: sessionModelInfo(prepared.model, limit),
-        stream: options => options.purpose === 'session-title' && (title !== undefined || model === 'claude-haiku-5-5' || isAntigravityModel(model))
+        stream: options => options.purpose === 'session-title' && routeTitle
           ? this.stream(options)
           : inContext(options, routedOptions => prepared.stream(routedOptions), limit),
       }
@@ -362,6 +389,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
         await keys.awaitGroups?.(active.id)
         return keys.forRequest(request.model, active.key)
       }
+      if (codex && isGptResponsesModel(request?.model)) await keys.awaitGroups?.(active.id)
       // A Claude request's transport follows its key's groups; give the
       // first reading a moment so a cc key does not start out over HTTP.
       if (claudeCli?.followsGroups?.() === true && isClaudeModel(request?.model)) await keys.awaitGroups?.(active.id)

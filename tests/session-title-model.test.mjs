@@ -37,25 +37,35 @@ async function drain(stream) {
   return finish
 }
 
-test('GPT-6.3 Astra uses GPT-6.2 Sol for titles while Sol and Terra title themselves', async t => {
-  const models = []
+test('Sol and Astra use Sol Low for new and refreshed titles without changing chat effort or speed', async t => {
+  const bodies = []
   t.mock.method(globalThis, 'fetch', async (input, init) => {
-    models.push(JSON.parse(await new Request(input, init).text()).model)
+    bodies.push(JSON.parse(await new Request(input, init).text()))
     return answered()
   })
   const ring = new PackyCodeKeyRing(fakeCredentials())
   await ring.add(KEY, 'fixture')
   const adapter = createRouteAdapter({
     ring,
+    getGptFastMode: () => true,
     keys: { active: () => ring.activeKey(), forRequest: (_model, key) => key, onKeyFailure: () => assert.fail('no key failure here') },
   })
-  for (const [model, titleModel] of [['gpt-6.3-astra', 'gpt-6.2-sol'], ['gpt-6.2-sol', 'gpt-6.2-sol'], ['gpt-6.1-terra', 'gpt-6.1-terra']]) {
+  for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) {
     const prepared = await adapter.prepareCall('packycode', model)
-    assert.equal((await drain(prepared.stream(dshTitleRequest(['Name this session.'], { model, sessionId: 'fixture-session', reasoningEffort: 'low' })))).kind, 'stop')
-    assert.equal(models.at(-1), titleModel, model)
-    // The conversation itself stays on the chosen model.
+    for (const [call, currentTitle, reasoningEffort] of [[prepared, undefined, 'max'], [adapter, 'Previous title', undefined]]) {
+      const title = dshTitleRequest(['Name this session.'], { model, sessionId: 'fixture-session', currentTitle, reasoningEffort })
+      assert.equal((await drain(call.stream(title))).kind, 'stop')
+      const body = bodies.at(-1)
+      assert.equal(body.model, 'gpt-6.2-sol')
+      assert.equal(body.reasoning.effort, 'low')
+      assert.equal(body.service_tier, undefined)
+      assert.equal(title.model, model)
+      assert.equal(title.reasoningEffort, reasoningEffort)
+    }
     assert.equal((await drain(prepared.stream(request(model)))).kind, 'stop')
-    assert.equal(models.at(-1), model)
+    assert.equal(bodies.at(-1).model, model)
+    assert.equal(bodies.at(-1).reasoning.effort, 'high')
+    assert.equal(bodies.at(-1).service_tier, 'priority')
   }
 })
 

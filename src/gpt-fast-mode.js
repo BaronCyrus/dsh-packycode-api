@@ -6,9 +6,7 @@
  * PackyCode's gateway passes `service_tier` through on enabled channels while
  * billing `fast` under the `priority` tier ratio. Live checks against
  * `cf.api.fan/v1/responses` confirmed `gpt-6.2-sol` and `gpt-6.3-astra` accept
- * `priority`, whereas an upstream channel for `gpt-6.1-terra` rejected
- * `service_tier: "fast"` with HTTP 400 (`Unsupported service_tier: fast`).
- * Using `"priority"` therefore works across the GPT catalog and matches Codex.
+ * `priority`.
  *
  * Off by default because Fast mode carries a higher token billing multiplier.
  *
@@ -17,11 +15,18 @@
 
 import { fieldValue } from './preferences.js'
 
+/** Shared between the host and the browser so retired selections cannot enable GPT controls. */
+export const GPT_TITLE = Object.freeze({ model: 'gpt-6.2-sol', effort: 'low' })
+export const GPT_MODEL_IDS = Object.freeze([GPT_TITLE.model, 'gpt-6.3-astra'])
+
 /** Fast mode is opt-in so standard token pricing stays the default. */
 export const DEFAULT_GPT_FAST_MODE = false
 
 /** Wire value sent as `service_tier` when GPT Fast mode is enabled. */
 export const GPT_FAST_SERVICE_TIER = 'priority'
+
+/** Both Codex groups require the vendor client. Other GPT channels retain DSH's HTTP agent. */
+export const usesCodexCli = groups => Array.isArray(groups) && groups.some(name => name === 'codex' || name === 'codex-sale')
 
 /**
  * Whether `model` (an id or pi-ai model descriptor) is a PackyCode GPT
@@ -29,11 +34,8 @@ export const GPT_FAST_SERVICE_TIER = 'priority'
  * and non-GPT Responses models (DeepSeek, Grok, Hy4) return false.
  */
 export function isGptResponsesModel(model) {
-  if (typeof model === 'string') return model.startsWith('gpt-') && !model.startsWith('gpt-image-')
-  return model?.api === 'openai-responses'
-    && typeof model.id === 'string'
-    && model.id.startsWith('gpt-')
-    && !model.id.startsWith('gpt-image-')
+  if (typeof model === 'string') return GPT_MODEL_IDS.includes(model)
+  return model?.api === 'openai-responses' && GPT_MODEL_IDS.includes(model.id)
 }
 
 /**

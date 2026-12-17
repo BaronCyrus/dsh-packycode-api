@@ -68,11 +68,12 @@ function keyRingAuth() {
 /**
  * Build the route's pi-ai provider (unguarded; the plugin wraps its streams).
  * @param options - `claudeCli`, the Claude Code CLI transport selector for
- *   keys whose Claude group only serves the official client; `gptFastMode`,
+ *   keys whose Claude group only serves the official client; `codexCli`,
+ *   the equivalent selector for GPT; `gptFastMode`,
  *   a boolean or predicate returning whether a GPT Responses request should
  *   send `service_tier: "priority"`.
  */
-export function createPackyCodeProvider({ claudeCli, antigravity = createAntigravityTransport(), gptFastMode } = {}) {
+export function createPackyCodeProvider({ claudeCli, codexCli, antigravity = createAntigravityTransport(), gptFastMode } = {}) {
   const provider = createProvider({
     id: PROVIDER,
     name: DISPLAY_NAME,
@@ -101,10 +102,17 @@ export function createPackyCodeProvider({ claudeCli, antigravity = createAntigra
     const fast = typeof gptFastMode === 'function' ? gptFastMode(model, options) === true : gptFastMode === true
     return fast && isGptResponsesModel(model) ? withGptFastModeOptions(cached) : cached
   }
+  const invoke = (method, model, context, options) => {
+    const prepared = requestOptions(model, options)
+    if (isGptResponsesModel(model) && codexCli?.choose(prepared?.apiKey)) {
+      return codexCli.stream(model, context, prepared)
+    }
+    return provider[method](model, context, prepared)
+  }
   return Object.freeze({
     ...provider,
-    stream: (model, context, options) => provider.stream(model, context, requestOptions(model, options)),
-    streamSimple: (model, context, options) => provider.streamSimple(model, context, requestOptions(model, options)),
+    stream: (model, context, options) => invoke('stream', model, context, options),
+    streamSimple: (model, context, options) => invoke('streamSimple', model, context, options),
   })
 }
 

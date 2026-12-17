@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 
 import { apply } from '../src/index.js'
 import { fakeCredentials } from './helpers.mjs'
@@ -245,12 +245,71 @@ test('the session model API decides the turn before the legacy projection or age
   desktop.agent.model = { current: () => ({ provider: 'packycode', model }) }
   desktop.turnStart()
   assert.equal(desktop.tools.has('claude_code'), false)
+  assert.equal(desktop.tools.has('codex_cli'), true)
   desktop.turnEnd()
+  assert.equal(desktop.tools.has('codex_cli'), false)
   desktop.state.model = 'gpt-6.2-sol'
   model = 'claude-opus-5-5'
   desktop.turnStart()
   assert.ok(desktop.tools.has('claude_code'))
+  assert.equal(desktop.tools.has('codex_cli'), false)
   desktop.turnEnd()
+})
+
+test('the registered GPT route reuses its native thread through turn events and a DSH receipt', async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'packy-codex-host-')))
+  const binary = join(cwd, process.platform === 'win32' ? 'node_modules/@openai/codex/bin/codex.js' : 'codex')
+  await mkdir(dirname(binary), { recursive: true })
+  await writeFile(join(dirname(binary), 'package.json'), '{"type":"module"}')
+  await writeFile(binary, await readFile(new URL('fixtures/fake-codex.mjs', import.meta.url)), { mode: 0o755 })
+  const oldPath = process.env.PATH
+  process.env.PATH = cwd + delimiter + oldPath
+  const fx = desktopContext()
+  t.after(async () => {
+    process.env.PATH = oldPath
+    for (const dispose of fx.seen.disposers) await dispose()
+    await rm(cwd, { recursive: true, force: true })
+  })
+  const http = fakeGateway(t)
+  fx.state.model = 'gpt-6.2-sol'
+  fx.agent.session.header = { cwd }
+  apply(fx.ctx, {})
+  await fx.seen.handler('keys/add', { key: CC_KEY, label: 'codex' })
+  const messages = []
+  const step = async input => {
+    if (input) messages.push(createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } }))
+    const model = fx.state.model
+    const prepared = await fx.seen.adapter.prepareCall('packycode', model)
+    const builder = new BlockAssembler()
+    for await (const event of prepared.stream({
+      provider: 'packycode', model, sessionId: fx.agent.id, reasoningEffort: 'low', messages,
+      tools: [...TOOLS, ...fx.tools.values()], signal: AbortSignal.timeout(5000),
+    })) builder.push(event)
+    assert.notEqual(builder.finish.kind, 'error', builder.finish.failure?.message)
+    messages.push(builder.message({ kind: 'model', provider: 'packycode', model }))
+    return builder.blocks()
+  }
+  fx.turnStart()
+  const first = JSON.parse((await step('one')).find(b => b.type === 'text').text)
+  assert.equal(first.turns, 1)
+  assert.equal(first.cwd, cwd)
+  assert.equal(first.sandbox, 'workspace-write')
+  fx.turnEnd()
+  fx.turnStart()
+  const call = (await step('action')).find(b => b.type === 'tool-call')
+  assert.equal(call.name, 'codex_cli')
+  const mirror = fx.tools.get(call.name)
+  const args = JSON.parse(call.arguments)
+  const receipt = await mirror.execute(args, { agent: fx.agent, callId: call.id })
+  messages.push(createToolResultMessage({ callId: call.id, content: mirror.output.render(args, receipt), isError: false }))
+  assert.equal((await step()).find(b => b.type === 'text').text, 'command complete')
+  fx.turnEnd()
+  fx.turnStart()
+  const third = JSON.parse((await step('three')).find(b => b.type === 'text').text)
+  assert.equal(third.turns, 3)
+  assert.deepEqual(third.input, [{ type: 'text', text: 'three' }])
+  fx.turnEnd()
+  assert.deepEqual(http, [])
 })
 
 test('a session switched to Claude in the picker gets the mirror tool at turn start, with plan mode from its preset', async t => {

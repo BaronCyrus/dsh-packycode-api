@@ -128,7 +128,6 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'deepseek-flash': true,
     'deepseek-v4-pro': false,
     'gpt-6.2-sol': false,
-    'gpt-6.1-terra': false,
     'gpt-6.3-astra': false,
     'grok-4.7': false,
     'hy4': false,

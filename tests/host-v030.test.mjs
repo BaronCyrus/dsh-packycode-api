@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import vm from 'node:vm'
 
@@ -79,13 +80,14 @@ test(`DSH ${runtimeVersion} loads the PackyCode profile bundle without an exempt
   assert.deepEqual(composeEntries(profile.layers.map(layer => layer.patches)), [{ id: 'packycode-api', name: manifest.name }])
 })
 
-async function route(t, { attachments, claudeCli, getGptContextWindow } = {}) {
+async function route(t, { attachments, claudeCli, codex, resolveWorkingDirectory, getGptContextWindow } = {}) {
   const ring = new plugin.PackyCodeKeyRing(fakeCredentials())
   const failed = []
   const adapter = plugin.createRouteAdapter({
-    ring, resolveAttachments: () => attachments, claudeCli, getGptContextWindow,
+    ring, resolveAttachments: () => attachments, claudeCli, codex, resolveWorkingDirectory, getGptContextWindow,
     keys: {
       active: () => ring.activeKey(), forRequest: (_model, key) => key,
+      idOf: () => 'key', groupsOf: () => ['codex'],
       onKeyFailure: kind => failed.push(kind),
     },
   })
@@ -97,6 +99,108 @@ async function route(t, { attachments, claudeCli, getGptContextWindow } = {}) {
   t.after(() => ctx.fiber.dispose())
   return { adapter, llm, failed, ctx }
 }
+
+for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol']) for (const vision of [false, true]) {
+  test(`DSH ${runtimeVersion} ${model} entering plan mode mid-session keeps user input and ${vision ? 'images' : 'text'} aligned`, async t => {
+    const { createSystemMessage, createDeveloperMessage, createAssistantMessage } = hostRequire('@deepseek-ai/dsh-llm')
+    const input = []
+    const codex = plugin.createCodexTransport({
+      access: () => ({ plan: true }),
+      binary: () => 'fake',
+      open: async () => ({
+        close() {},
+        async prompt(blocks, turn) {
+          input.push(...blocks)
+          assert.equal(turn.plan, true)
+          turn.notify('item/completed', { item: { type: 'plan', text: '# Check inventory' } })
+        },
+      }),
+    })
+    t.after(() => codex.close())
+    const image = createVisionFixture('red')
+    const { llm } = await route(t, { codex, attachments: image.attachments })
+    const user = (text, kind = 'user', extra = []) => createUserMessage({ source: { kind }, content: [{ type: 'text', text }, ...extra] })
+    const messages = [
+      createSystemMessage('Initial system'),
+      user('Remember the inventory case'),
+      createAssistantMessage({ source: { kind: 'model', provider: 'packycode', model }, content: [{ type: 'text', text: 'Noted' }] }),
+      createSystemMessage('Internal plan instructions'),
+      user('Plan mode on', 'plan-mode'),
+      user('Plan the fix', 'user', vision ? [image.block] : []),
+      createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [{ type: 'tool-addition', toolName: 'exit_plan_mode' }] }),
+    ]
+    const prepared = await llm.prepareCall({ provider: 'packycode', model, reasoningEffort: 'high' })
+    const tools = [{ name: 'exit_plan_mode', description: 'Submit a plan', parameters: { type: 'object', properties: {} } }]
+    let finish
+    for await (const event of prepared.stream({ ...prepared.config, sessionId: 'desktop-plan', messages, tools })) {
+      if (event.type === 'finish') finish = event.reason
+    }
+    assert.equal(finish?.kind, 'tool-calls', finish?.failure?.message)
+    assert.match(JSON.stringify(input), /Plan the fix/)
+    assert.doesNotMatch(JSON.stringify(input), /Internal plan instructions|Plan mode on|system-reminder|Initial system/)
+    assert.equal(input.filter(b => b.type === 'image').length, Number(vision))
+  })
+}
+
+test(`DSH ${runtimeVersion} Sol handles a native receipt, permission decisions and plan approval across system updates`, async t => {
+  const { BlockAssembler, createSystemMessage, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-sol-host-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const model = 'gpt-6.2-sol'
+  const messages = [createSystemMessage('Initial host context')]
+  let mirror, planning = false, decision = 'rejected'
+  const sessionId = 'sol-plan'
+  const agent = { session: { id: sessionId }, ctx: { tools: { register(tool) { mirror = tool; return () => {} } } } }
+  const approvals = []
+  const services = {
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    planMode: { get: () => ({ active: planning }) },
+    approval: { request: async req => { approvals.push(req.agent); return decision } },
+  }
+  const bridge = plugin.createCodexBridge({ serviceFor: (_, name) => services[name] })
+  const codex = plugin.createCodexTransport({
+    access: request => bridge.access(agent, request),
+    binary: () => fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url)),
+  })
+  t.after(async () => { bridge.close(); await codex.close() })
+  const { llm } = await route(t, { codex, resolveWorkingDirectory: () => cwd })
+  const step = async text => {
+    bridge.attach(agent)
+    if (text) messages.push(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+    const tools = [mirror, ...(planning ? [{ name: 'exit_plan_mode', description: 'Review', parameters: { type: 'object', properties: {} } }] : [])]
+    const prepared = await llm.prepareCall({ provider: 'packycode', model, reasoningEffort: 'high' })
+    const builder = new BlockAssembler()
+    for await (const chunk of prepared.stream({ ...prepared.config, sessionId, messages, tools, signal: AbortSignal.timeout(5000) })) builder.push(chunk)
+    assert.notEqual(builder.finish.kind, 'error', builder.finish.failure?.message)
+    messages.push(builder.message({ kind: 'model', provider: 'packycode', model }))
+    const blocks = builder.blocks()
+    return { call: blocks.find(b => b.type === 'tool-call'), text: blocks.filter(b => b.type === 'text').map(b => b.text).join('') }
+  }
+  const { call } = await step('action')
+  assert.equal(call.name, 'codex_cli')
+  const args = JSON.parse(call.arguments)
+  const result = await mirror.execute(args, { agent, callId: call.id })
+  assert.equal(result.meta.exitCode, 0)
+  messages.push(createToolResultMessage({ callId: call.id, content: mirror.output.render(args, result), isError: false }))
+  assert.equal((await step()).text, 'command complete')
+  assert.equal(JSON.parse((await step('permission')).text).decision, 'decline')
+  decision = 'allowed-once'
+  assert.equal(JSON.parse((await step('permission')).text).decision, 'accept')
+  assert.deepEqual(approvals, [agent, agent])
+  planning = true
+  messages.push(createSystemMessage('Read-only planning now'))
+  const { call: review } = await step('plan')
+  assert.equal(review.name, 'exit_plan_mode')
+  planning = false
+  await codex.closeSession(sessionId)
+  messages.push(createToolResultMessage({ callId: review.id, content: [{ type: 'text', text: 'Plan approved — plan mode exited.' }], isError: false }))
+  messages.push(createSystemMessage('Restore workspace-write'))
+  const resumed = JSON.parse((await step()).text)
+  assert.equal(resumed.model, model)
+  assert.equal(resumed.sandbox, 'workspace-write')
+  assert.match(resumed.input.at(-1).text, /approved by the user/)
+  assert.doesNotMatch(JSON.stringify(resumed.input), /Initial host context|Read-only planning now|Restore workspace-write/)
+})
 
 async function send(prepared, content = []) {
   const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Describe.' }, ...content] })]

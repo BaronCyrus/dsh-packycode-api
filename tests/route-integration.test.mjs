@@ -90,14 +90,14 @@ test('without a usable key the route lists no models instead of failing, where D
 })
 
 test('an official review request never carries temperature to a model that rejects it', async t => {
-  const plain = { provider: 'packycode', model: 'gpt-6.1-terra', temperature: 0, messages: [] }
+  const plain = { provider: 'packycode', model: 'gpt-6.2-sol', temperature: 0, messages: [] }
   assert.equal(withoutReviewTemperature(plain), plain, 'an ordinary request keeps its temperature')
   const purpose = withoutReviewTemperature({ ...plain, purpose: 'auto-review' })
   assert.equal('temperature' in purpose, false, '0.2.2 marks the request')
-  assert.deepEqual(purpose, { provider: 'packycode', model: 'gpt-6.1-terra', messages: [], purpose: 'auto-review' })
+  assert.deepEqual(purpose, { provider: 'packycode', model: 'gpt-6.2-sol', messages: [], purpose: 'auto-review' })
   const review = withoutReviewTemperature({ ...plain, system: 'REVIEW_POLICY\nYou are the reviewer.' })
   assert.equal('temperature' in review, false, 'a 0.2.1 review is recognized by its policy')
-  assert.deepEqual(review, { provider: 'packycode', model: 'gpt-6.1-terra', messages: [], system: 'REVIEW_POLICY\nYou are the reviewer.' })
+  assert.deepEqual(review, { provider: 'packycode', model: 'gpt-6.2-sol', messages: [], system: 'REVIEW_POLICY\nYou are the reviewer.' })
 
   const ring = new PackyCodeKeyRing(fakeCredentials())
   await ring.add('sk-route-review-fixture-not-a-real-key', 'fixture')
@@ -109,10 +109,10 @@ test('an official review request never carries temperature to a model that rejec
     return responsesStream()
   })
   const send = async (options) => {
-    const prepared = await adapter.prepareCall(PROVIDER, 'gpt-6.1-terra')
+    const prepared = await adapter.prepareCall(PROVIDER, 'gpt-6.2-sol')
     for await (const _chunk of prepared.stream({
       provider: PROVIDER,
-      model: 'gpt-6.1-terra',
+      model: 'gpt-6.2-sol',
       sessionId: 'route-fixture',
       maxTokens: 256,
       messages: [createUserMessage({ content: [{ type: 'text', text: 'Reply with ok' }], source: { kind: 'user' } })],
@@ -146,12 +146,12 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
   assert.deepEqual(pro.reasoning.efforts.map(effort => effort.id), ['off', 'low', 'high', 'max'])
   assert.equal(pro.reasoning.defaultEffort, DEFAULT_REASONING_LEVEL)
 
-  const terra = await adapter.resolveModel(PROVIDER, 'gpt-6.1-terra')
-  assert.equal(terra.name, 'GPT-6.1 Terra')
-  assert.equal(terra.context.contextWindow, 1_050_000)
-  assert.deepEqual([...terra.inputModalities], ['text', 'image'])
-  assert.deepEqual(terra.reasoning.efforts.map(effort => effort.id), ['off', 'low', 'medium', 'high', 'xhigh', 'max'])
-  assert.equal(terra.reasoning.defaultEffort, DEFAULT_REASONING_LEVEL)
+  const sol = await adapter.resolveModel(PROVIDER, 'gpt-6.2-sol')
+  assert.equal(sol.name, 'GPT-6.2 Sol')
+  assert.equal(sol.context.contextWindow, 1_050_000)
+  assert.deepEqual([...sol.inputModalities], ['text', 'image'])
+  assert.deepEqual(sol.reasoning.efforts.map(effort => effort.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal(sol.reasoning.defaultEffort, DEFAULT_REASONING_LEVEL)
 
   const hy4 = await adapter.resolveModel(PROVIDER, 'hy4')
   assert.equal(hy4.name, 'Hy4')
@@ -175,7 +175,7 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
 
 test('a session set to a model that left the catalog is refused as an unknown model', async () => {
   const { adapter, reads } = route()
-  for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash']) {
+  for (const model of ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash']) {
     await assert.rejects(async () => adapter.prepareCall(PROVIDER, model), { code: 'UNKNOWN_MODEL', message: `pi-ai provider "${PROVIDER}" has no configured model "${model}"` })
   }
   assert.deepEqual(reads, [])

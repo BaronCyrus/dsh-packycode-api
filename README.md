@@ -48,10 +48,10 @@
 打开桌面应用的**插件**页，点击**添加插件**，在**包名或地址**中填入**带版本号**的包名：
 
 ```text
-dsh-packycode-api@1.7.3
+dsh-packycode-api@1.8.0
 ```
 
-在**安装源**中选择**官方源**，然后点击**安装**。上例使用 `1.7.3`，公开发布的最新版本以 [npm 页面](https://www.npmjs.com/package/dsh-packycode-api) 为准。
+在**安装源**中选择**官方源**，然后点击**安装**。上例使用 `1.8.0`，公开发布的最新版本以 [npm 页面](https://www.npmjs.com/package/dsh-packycode-api) 为准。
 
 > **一定要带版本号。** 只填 `dsh-packycode-api` 时，安装前的提示显示的是 npm 上的最新版，但 DSH 自带的 pnpm 默认只安装发布满 24 小时的版本，实际装上的可能是好几个版本之前的旧版，而安装提示里看不出这一点。填写精确版本时，pnpm 会直接安装这个版本，并自动把它加入 profile 的 `minimumReleaseAgeExclude`。装好后可以在 **设置 → PackyCode → 插件版本** 核对「当前版本」。
 
@@ -72,7 +72,7 @@ dsh-packycode-api@1.7.3
 
 桌面应用的**插件**页可以看到已安装状态与版本，也可以在那里启用、停用或卸载。
 
-**仅用于非 desktop profile：** `dsh plugin --profile <name> add dsh-packycode-api@1.7.3`。不要对 `desktop` 使用它 —— CLI 会直接拒绝（`profile "desktop" is managed exclusively by the Electron application`）。
+**仅用于非 desktop profile：** `dsh plugin --profile <name> add dsh-packycode-api@1.8.0`。不要对 `desktop` 使用它 —— CLI 会直接拒绝（`profile "desktop" is managed exclusively by the Electron application`）。
 
 本地开发要加 `link:` 前缀：`dsh plugin --profile <name> add link:/path/to/dsh-packycode-api`。**不要直接写路径（或 `file:`）** —— 那样的安装会把整个仓库目录（连同 `node_modules`）复制进 profile，之后它会在 profile 内部挡住 DSH 自带的包，插件看起来像没装，见「常见问题」。已经那样装过的话，先卸载再按上面的方式重装。
 
@@ -84,7 +84,20 @@ dsh-packycode-api@1.7.3
 
 **选择显示的模型。** 在 **设置 → PackyCode → 显示的模型** 中勾选要在切换列表里看到的模型，默认全选，也支持「全选」和「全不选」。选择保存在当前 profile，修改后立即生效；取消勾选不会中断已有会话。后续新增的模型默认勾选。
 
-**GPT 快速模式（Fast mode）。** 选中任意 PackyCode GPT 模型（`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6.3-astra`）时，点击聊天输入框右下角的模型菜单，在「启用智能体团队协作」下方会出现「启用 Fast 模式」开关，默认关闭。开启后，GPT 对话请求会附带 `service_tier: "priority"`（与官方 Codex CLI 一致），提高生成速度；PackyCode 网关在开启透传的渠道上按 `priority` 档位倍率计费（高于标准价）。其他模型、会话标题和网页搜索不受影响，切换后从下一步请求立即生效。
+### GPT 与官方 Codex CLI
+
+GPT 对话按本次实际使用的 Key 选择通道。分组包含 `codex` 或 `codex-sale` 时，插件启动本机官方 `codex app-server`，由 Codex 执行工具。只使用 `azure-officially` 等允许第三方接入的 GPT 分组时，仍由 DSH 通过 HTTP 调用 Responses。请先在[模型广场](https://www.packyapi.ai/pricing)核对该分组的型号和费用。分组读取失败时，在「设置 → PackyCode」刷新后再试。
+
+- 在 **设置 → PackyCode → Codex CLI** 查看本机版本、安装位置、最新版本和会话计数。点击「安装 Codex CLI」会使用 npm 全局安装官方包。出现新版本后，点击「更新 Codex CLI」会按来源使用 npm、Homebrew 或官方自更新，并重新检测实际生效的程序。手动安装后可点「重新检测」。[官方安装说明](https://developers.openai.com/codex/cli/)
+- 非标准安装可展开「自定义 Codex CLI 路径」，填写 DSH 宿主上 `codex`、`codex.exe`、npm 的 `codex.cmd` 或官方包入口的绝对路径，然后点「验证并保存」。路径不能附带命令参数。验证会运行 `--version` 和 `app-server --help`。指定路径失效时不会自动改用另一份程序。点击「恢复自动检测」可以撤销指定。路径变更在下一轮对话生效。
+- 插件使用独立临时配置，无需改动个人 Codex 设置或登录。Key 列表和输入框的余额提示会显示 GPT 通道。同一会话复用 Codex 线程。切换凭据、工作区或权限会重新建线程。空闲五分钟后进程关闭，下一轮从 DSH 对话恢复上下文。标题和压缩使用单独的临时工作区。
+- 额外权限请求和提问交给当前会话。计划模式使用只读沙箱。展开命令卡片可看工作目录、退出码、耗时与输出。文件卡片按文件显示实际应用的新增、修改、删除或重命名，可打开仍存在的文件。过长的结果会提示截断。DSH 展示工具回执，不重复执行命令。独立网页搜索仍使用原搜索后端。
+- 网关拒绝官方 CLI 时，打开 **设置 → PackyCode → 诊断信息**，选择原会话并生成报告。Codex CLI 请求记录列出本次插件运行期间该会话最近的拒绝与重试通知，包括时间、CLI 版本、调用方式、实际推理档位、速度档位、模型、分组、失败阶段、可用的 HTTP 状态和 Request ID。重试通知与最终拒绝分开标记。请在重载插件前复制报告，不要发送任何 Key。
+- 客户端政策拒绝不会停用 Key 或切换到 HTTP。如果工具启动后中断，先检查工作区，再用新消息继续。请遵守 [PackyCode 的分组政策](https://docs.packyapi.ai/docs/token/)。
+
+**GPT 会话标题。** Sol 和 Astra 会话生成或刷新标题时，统一使用 `gpt-6.2-sol`、`low` 推理档位和标准速度，即使正文启用了 Fast 模式也一样。正文继续使用你选择的模型和推理档位。
+
+**GPT 快速模式（Fast mode）。** 选中任意 PackyCode GPT 模型（`gpt-6.2-sol`、`gpt-6.3-astra`）时，点击聊天输入框右下角的模型菜单，在「启用智能体团队协作」下方会出现「启用 Fast 模式」开关，默认关闭。开启后，GPT 对话请求会附带 `service_tier: "priority"`（与官方 Codex CLI 一致），提高生成速度；PackyCode 网关在开启透传的渠道上按 `priority` 档位倍率计费（高于标准价）。其他模型、会话标题和网页搜索不受影响，切换后从下一步请求立即生效。
 
 **GPT 上下文长度。** 选中 PackyCode GPT 模型后，在同一菜单的「启用 Fast 模式」下方点击「上下文长度」，可选 **272K、400K、1M**。默认 1M，沿用原来的 1,050,000 个 token。当前 profile 的所有 PackyCode GPT 会话共用此设置。切换档位时只保存选择。如果对话已超过 400K，从 1M 调到 400K 后，下次发送消息时 DSH 会先压缩历史，再带上摘要和近期对话继续。DSH 会为回复预留空间，可能在窗口用满前就开始压缩。
 
@@ -92,7 +105,7 @@ dsh-packycode-api@1.7.3
 
 **换 Key。** Key 按添加顺序使用。点「切到此 Key」指定优先使用的 Key，下一轮就生效；「重命名」改备注（最多 60 字，不能为空）；充值或更换后点「重新启用」。
 
-**看分组。** 「账户与 Key」里每个 Key 下面列出它所在的 PackyCode 分组（鼠标悬停可看分组说明），以及能用哪些模型：✓ 可用、◐ 部分可用、✕ 不可用。分组由网关自己报出（对一个不存在的模型 id 的拒绝里会写明「已选分组」，单分组的 Key 则是「分组 … 下模型 … 无可用渠道」，不产生费用），再对照 PackyCode 公开的模型分组表。Claude 的分组覆盖要按具体模型确认，不能假定 `cc-sale` 支持全部三个型号；GPT 需要 `codex` / `codex-sale`；DeepSeek 需要 `deepseek-officially` / `deepseek-sale`；Hy4 需要 `hunyuan-officially`。
+**看分组。** 「账户与 Key」里每个 Key 下面列出它所在的 PackyCode 分组（鼠标悬停可看分组说明），以及能用哪些模型：✓ 可用、◐ 部分可用、✕ 不可用。分组由网关自己报出（对一个不存在的模型 id 的拒绝里会写明「已选分组」，单分组的 Key 则是「分组 … 下模型 … 无可用渠道」，不产生费用），再对照 PackyCode 公开的模型分组表。Claude 的分组覆盖要按具体模型确认，不能假定 `cc-sale` 支持全部三个型号；GPT 分组见上文；DeepSeek 需要 `deepseek-officially` / `deepseek-sale`；Hy4 需要 `hunyuan-officially`。
 
 **看余额。** 「账户与 Key」里每个 Key 显示它自己的剩余、已用与额度（额度 = 剩余 + 已用），不限额的 Key 显示「不限额度」；多个 Key 不相加成合计。API Key 只能读到自己的额度，读不到 PackyCode 账号的总余额，账号余额请到 PackyCode 控制台查看。读失败的 Key 会在它那一行注明原因；某个 Key 这次读失败但之前读到过，会继续显示上次的余额并注明读取时间（输入框里显示为 `≈US$…`），重启 DSH 后才清空。选中 PackyCode 模型时，输入框默认显示该模型预计使用的 Key 的余额（可在「账户与 Key」里关闭「聊天框显示余额」，隐藏输入框旁的余额显示，设置页里的余额不受影响）。运行中以该次请求实际使用的 Key 为准。悬停或聚焦可查看 Key 名称、余额读取时间，以及 Claude 使用的通道。「刷新」会跳过约 60 秒的缓存。默认模型接口是 `https://cf.api.fan`，余额接口是 `https://www.packyapi.ai`，可在「高级：接口地址」里改。旧默认值 `https://www.packyapi.com` 在国内网络下 DNS 被污染、直连会 `fetch failed`，即使设置里保存的是它，插件也会先试 `.ai`。
 
@@ -111,7 +124,7 @@ dsh-packycode-api@1.7.3
 | 搜索后端 | 模型与协议 | 说明 |
 | --- | --- | --- |
 | DeepSeek（默认） | `deepseek-flash`，`/v1/messages` + `web_search_20250305` | 每次约几千 token；需要 DeepSeek 分组 |
-| GPT | `gpt-6.2-sol`，`/v1/responses` + `web_search` | 需要网关把这个 Key 的 GPT 请求路由到 `codex` 或 `codex-sale` 分组 |
+| GPT | `gpt-6.2-sol`，`/v1/responses` + `web_search` | 需要支持 HTTP Responses 联网搜索的分组，独立搜索不启动 CLI |
 
 PackyCode 没有专用搜索接口：一次搜索就是一次带服务端搜索工具的模型调用，用这里的 Key 计费，额度用尽或 Key 被拒绝时同样切到下一个 Key。
 
@@ -218,7 +231,7 @@ DSH 自带一个实验性插件「自动授权审查」，默认关闭。开启�
 - 官方审查器每次审查发出一个模型请求：
   - 系统提示是它固定的 `REVIEW_POLICY`；
   - DSH 0.2.1 把审查内容放在一条用户消息里，分成四段 JSON：ENVIRONMENT、PROJECT_INSTRUCTIONS、FILTERED_HISTORY、PENDING_ACTION；DSH 0.2.2 改为第一条消息是环境，之后每条消息是一个会话条目，最后一条是待审的工具调用。两种格式插件都读；
-  - 要求返回一个 `{"risk","decision","reason"?}` 对象。请求里的 `temperature: 0` 会在发给 PackyCode 模型前去掉：部分模型（如 GPT-6.1 Terra）会以 `Unsupported parameter: temperature` 拒绝整次审查，而审查结论不依赖采样。
+  - 要求返回一个 `{"risk","decision","reason"?}` 对象。请求里的 `temperature: 0` 会在发给 PackyCode 模型前去掉：部分模型会以 `Unsupported parameter: temperature` 拒绝整次审查，而审查结论不依赖采样。
 - 所有模型请求都经过 DSH 的 `llm/stream` 流水线。本插件在这里只认这一种请求，对话等其它请求原样放过。
 - **DeepSeek Flash**：同一个请求原样改发到 PackyCode 线路，结果仍由官方解析。
 - **jev-1.14.0**：它写不出 JSON。插件把四段内容和官方规则原文作为 System One 的 state，问两个问题：风险等级，以及你是否明确要求过这个操作。
@@ -241,9 +254,8 @@ DSH 自带一个实验性插件「自动授权审查」，默认关闭。开启�
 | --- | --- | --- | --- |
 | `deepseek-flash` | HTTP，Responses，可带图 | 可关；`low` / `high` / `max` | `deepseek-officially`、`deepseek-sale` |
 | `deepseek-v4-pro`（DeepSeek V4 Pro） | HTTP，Responses，只收文字；1M 上下文，384K 输出 | 同上 | 同上 |
-| `gpt-6.2-sol` | HTTP，Responses，可带图 | 不能关；`low` / `medium` / `high` / `xhigh` / `max` | `codex`、`codex-sale` |
-| `gpt-6.1-terra`（GPT-6.1 Terra） | 同上 | 可关；`low` / `medium` / `high` / `xhigh` / `max` | 同上 |
-| `gpt-6.3-astra` | 同上 | 不能关；`low` / `medium` / `high` / `xhigh` / `max` | `codex` |
+| `gpt-6.2-sol` | 按分组走 Codex CLI 或 HTTP Responses，可带图 | 不能关；`low` / `medium` / `high` / `xhigh` / `max` | 以模型广场当前分组为准 |
+| `gpt-6.3-astra` | 同上 | 不能关；`low` / `medium` / `high` / `xhigh` / `max` | 以模型广场当前分组为准 |
 | `grok-4.7`（Grok 4.7） | HTTP，Responses，可带图；500k 上下文 | 不能关；`low` / `medium` / `high` / `xhigh` | 以设置页从网关读取的 Grok 分组覆盖为准 |
 | `hy4`（Hy4，腾讯混元） | HTTP，Responses，可带图；1024K 上下文（输入最多 960K），64K 输出 | 可关；只有 `high` | `hunyuan-officially` |
 | `gemini-4-carbon`（Gemini 4 Carbon） | Antigravity CLI，可带图，1,048,576 上下文，32,768 输出 | `medium` | `gemini` |
@@ -274,14 +286,12 @@ Hy4 的协议、上下文、输出上限和识图能力来自腾讯云 TokenHub 
 
 Responses 请求只有 GPT 模型保留 `prompt_cache_key`，其他 Responses 模型默认省略。当前网关的 Grok 路由会将这个字段误报成 `Incorrect API key provided`；DeepSeek Flash 和 Hy4 不带它也能命中前缀缓存。GPT 的工具定义还会显式带上 `strict: false`：PackyCode 的 GPT 通道把没写 `strict` 的工具当作严格模式，模型会被迫填满所有可选参数（见「常见问题」）。
 
-GPT-6.1 Terra 的上下文、输出上限和推理档位来自 [OpenAI 模型页](https://developers.openai.com/api/docs/models/gpt-6.1-terra)。它是唯一可以关闭推理的 GPT 模型：关闭时发送 `reasoning.effort: "none"`，网关原样转发，返回时不带思考。
-
 DeepSeek Flash 走网关的 Responses 接口（`/api/pricing` 列出 `openai-response`）。关闭推理时发送 `reasoning.effort: "none"`，网关返回时不带思考；开启时思考内容以 `reasoning_text` 返回，并随同一轮的工具调用一起回传。
 
 <details>
 <summary>协议、分组与客户端兼容性</summary>
 
-- 插件提供原生 HTTP、Claude Code CLI 和 Antigravity CLI 三种通道。Claude 使用 `anthropic-messages`，base URL 不带 `/v1`；SDK 会拼出 `/v1/messages`。模型、协议、上下文和档位映射保持不变。经 CLI 时，插件仍由 pi-ai 把 DSH 的请求转换成 Messages 格式，但只把其中的新内容（用户的新消息、DSH 处理完的工具调用）交给 Claude Code；Claude Code 每发一次 API 请求就是 DSH 的一步，它的原始流事件按同一协议解析，其中的工具调用改写成 `claude_code` 或 `exit_plan_mode`。
+- 插件支持 HTTP、Codex CLI、Claude Code CLI 和 Antigravity CLI。Claude 使用 `anthropic-messages`，base URL 不带 `/v1`；SDK 会拼出 `/v1/messages`。经 CLI 时，插件仍由 pi-ai 把 DSH 的请求转换成 Messages 格式，但只把其中的新内容（用户的新消息、DSH 处理完的工具调用）交给 Claude Code；Claude Code 每发一次 API 请求就是 DSH 的一步，它的原始流事件按同一协议解析，其中的工具调用改写成 `claude_code` 或 `exit_plan_mode`。
 - 走 HTTP 的 Claude 请求带上实测通过的 CLI 兼容请求头、Bearer 认证、会话元数据和身份系统提示前缀，并保留原始 DSH 系统说明、工具 schema、附件及签名回放。兼容版本固定为 `2.1.295`。
 - Bearer 只来自插件保存并按模型选中的 Key；CLI 通道把同一个 Key 以 `ANTHROPIC_AUTH_TOKEN` 交给子进程，并清除继承环境里的 `ANTHROPIC_*` / `CLAUDE_*` 变量。不读取 CLI 登录状态、外部配置或环境 Key，不切换其它提供商。
 - 通道由当前 Key 的分组决定，不能手动固定，也不会因为某次拒绝而自动换通道。分组还没读到时按 CLI 发送：`cc` 分组的 Key 走 HTTP 一定被拒，而官方客户端各个 Claude 分组都接受，读到分组后其它分组再改走 HTTP。带 Claude 的请求会先等待最多约 6 秒读取分组；读取失败的 Key 约 30 秒后重读，会话打开时也会提前读一次。一轮对话从 CLI 开始，就在 CLI 上做完，下一轮再按分组选。客户端政策拒绝会直接说明原因，不禁用 Key。服务端规则变化可能使兼容处理失效，详见 [PackyCode 分组政策](https://docs.packyapi.ai/docs/token/)。
@@ -289,7 +299,7 @@ DeepSeek Flash 走网关的 Responses 接口（`/api/pricing` 列出 `openai-res
 - Claude 流收到 `message_stop` 后即可完成，不再等网关关闭 HTTP 连接；跨分片的 CRLF 换行保持完整。流内错误与取消仍会返回，未收到响应头的等待也不会被当作成功。
 - DSH 的 bash/read/write/edit/glob/grep 在 HTTP 请求中使用已声明的 CLI 标准名称（如 `Bash`、`Read`），其它工具使用 MCP 命名；经 CLI 时 DSH 的工具不发给 Claude Code。回到 DSH 时仅还原本次实际提供的工具名称，未知名称不会获得执行权限。工具参数、调用 id、结果和历史签名不变。思考展示采用 CLI 默认：Haiku 为 `omitted`，Sonnet / Opus 为 `updates`（附带相应 beta）。所选推理强度和输出上限不变，空思考块的签名仍完整回传；明确指定的显示模式优先。
 - Claude 请求中的旧工作目录句式会在与当前会话元数据一致时转换为单独的 JSON 路径，避免把提示语的句号复制进路径。真实目录名中的点、Windows 盘符、UNC、空格和反斜杠保持不变；命令参数不会被自动修剪。命令工具优先使用当前目录或 `workdir`，Windows 的 PowerShell 工具保持其原有语法。
-- 两条通道的 Claude 对话都保留完整 DSH 工具循环、权限及计划模式；网页搜索和生图使用宿主工具。会话标题由 `claude-haiku-5-5` 生成（与对话走同一条通道）；GPT-6.3 Astra 的标题交给 GPT-6.2 Sol，DeepSeek V4 Pro 的标题交给 DeepSeek Flash。
+- 两条通道的 Claude 对话都保留完整 DSH 工具循环、权限及计划模式；网页搜索和生图使用宿主工具。会话标题由 `claude-haiku-5-5` 生成（与对话走同一条通道）；Sol 和 Astra 的标题由 GPT-6.2 Sol 以 `low` 推理档位生成，DeepSeek V4 Pro 的标题由 DeepSeek Flash 生成。
 - 1.2.x 的 `claudeCliMode`、`claudeCliCwd` 设置不再恢复：Claude Code 的权限由会话的 DSH 权限预设决定，工作目录就是会话目录。名为 `claude_code` 的工具现在是 cc 会话里显示 Claude Code 工具调用的镜像工具，只由插件使用，不是 1.2.x 的委派工具。`claudeCliPath` 重新生效，用于指定 CLI 位置（留空则按常见安装位置和 PATH 查找）。1.3.4 的 `claudeTransport` 已移除，profile 里残留的值会被忽略。除非你在 CLI 卡片里点「更新 Claude Code CLI」，用户独立安装的 Claude Code 不会被改动。
 - Codex 的 Responses 请求仍需要 `prompt_cache_key`；插件补上缺失的会话标识，其它 Responses 模型省略该字段。
 - 构建后可用 `node scripts/claude-check.mjs` 验证四个 Claude 模型的订单核算、工单归类、库存补货、只读库存查询工具回传、商品色卡标注、中文标题和计划模式（只读查询 → `exit_plan_mode` 提交计划 → 审批），并核对业务答案；加 `--transport cli` 则改跑 cc 通道的检查（`scripts/claude-agent-check.mjs`）：在临时目录里让 Claude Code 自己读文件计算、改文件（授权批准）、删文件（授权拒绝）、计划审阅后实施、提问、用三个原生任务跟踪库存修改、看图和起标题，核对任务状态、文件和答案，并统计网关的「客户端异常」和「反滥用」拒绝次数。`node scripts/claude-stability.mjs --start --hours 6 --key-label <备注名>` 开始有截止时间和请求上限的采样；定时执行同一脚本继续采样，用 `--status` 查看记录。业务场景版本和每轮构建分别记录；测试消息拒绝将对应检查记为失败，其余预定检查继续，真实凭据或额度错误仍会停止整个窗口。测试不改变已保存的凭据，也不启动 DSH。
@@ -299,9 +309,9 @@ DeepSeek Flash 走网关的 Responses 接口（`/api/pricing` 列出 `openai-res
 
 ## 更新与卸载
 
-> **从 1.3.2 或更早版本升级：** 请在插件页填写 `dsh-packycode-api@1.7.3` 安装，不要点旧版设置页里的「更新插件」。旧按钮安装时会绕过 pnpm 的发布冷却期：装到的版本如果发布还不满 24 小时，这个 profile 在它满 24 小时之前就装不了其他插件。装好并重启后，按钮就换成了修好的版本，以后直接点即可。
+> **从 1.3.2 或更早版本升级：** 请在插件页填写 `dsh-packycode-api@1.8.0` 安装，不要点旧版设置页里的「更新插件」。旧按钮安装时会绕过 pnpm 的发布冷却期：装到的版本如果发布还不满 24 小时，这个 profile 在它满 24 小时之前就装不了其他插件。装好并重启后，按钮就换成了修好的版本，以后直接点即可。
 
-**更新：** 打开 **设置 → PackyCode**，有新版本时点「更新插件」。它会在当前 profile 目录里用 DSH 自带的 pnpm 安装精确版本，并读回 `package.json` 确认版本落地。安装遵守 pnpm 的发布冷却策略，不会绕过它：默认情况下 pnpm 会直接装上这个版本，并把它记进 profile 的 `minimumReleaseAgeExclude`；如果你给 pnpm 配了更严格的策略，按钮会提示什么时候可以更新。新版本号是从 npm 读到的，pnpm 却从 profile 配置的安装源下载：刚发布的版本，安装源（尤其是国内镜像）可能还没同步到，这时按钮会提示过几分钟再更新；连不上安装源时，会提示检查网络或代理。本地 `link:` 开发安装不会出现这个按钮。完成后完全退出并重新打开桌面应用。只刷新页面不会重载 Host。也可以在**插件**页重新安装，同样要填写带版本号的包名（例如 `dsh-packycode-api@1.7.3`），否则装上的可能是发布满 24 小时的旧版。
+**更新：** 打开 **设置 → PackyCode**，有新版本时点「更新插件」。它会在当前 profile 目录里用 DSH 自带的 pnpm 安装精确版本，并读回 `package.json` 确认版本落地。安装遵守 pnpm 的发布冷却策略，不会绕过它：默认情况下 pnpm 会直接装上这个版本，并把它记进 profile 的 `minimumReleaseAgeExclude`；如果你给 pnpm 配了更严格的策略，按钮会提示什么时候可以更新。新版本号是从 npm 读到的，pnpm 却从 profile 配置的安装源下载：刚发布的版本，安装源（尤其是国内镜像）可能还没同步到，这时按钮会提示过几分钟再更新；连不上安装源时，会提示检查网络或代理。本地 `link:` 开发安装不会出现这个按钮。完成后完全退出并重新打开桌面应用。只刷新页面不会重载 Host。也可以在**插件**页重新安装，同样要填写带版本号的包名（例如 `dsh-packycode-api@1.8.0`），否则装上的可能是发布满 24 小时的旧版。
 
 **从本地路径安装切回官方源时，必须先卸载。** 「更新」是 `pnpm add`，它只重写包目录里的文件，不会删除更早一次本地路径安装留在包目录内的 `node_modules`；那份旧依赖会继续挡住 DSH 自带的包，插件行加载失败且看不出原因。「卸载」执行的是 `pnpm remove`，会删掉整个包目录，重装才是干净的。用 `node scripts/install-check.mjs` 可以确认当前 profile 是否处于这个状态。
 
@@ -309,7 +319,7 @@ DeepSeek Flash 走网关的 Responses 接口（`/api/pricing` 列出 `openai-res
 
 ## 常见问题
 
-**升级到 DSH 0.3 系列后，设置和模型列表里都找不到 PackyCode？** 旧版插件的版本声明可能让 DSH 在启动时跳过加载。请在**插件**页选择**官方源**，安装 `dsh-packycode-api@1.7.3`，然后完全退出并重新打开 DSH。无需添加版本豁免或重新填写 Key。
+**升级到 DSH 0.3 系列后，设置和模型列表里都找不到 PackyCode？** 旧版插件的版本声明可能让 DSH 在启动时跳过加载。请在**插件**页选择**官方源**，安装 `dsh-packycode-api@1.8.0`，然后完全退出并重新打开 DSH。无需添加版本豁免或重新填写 Key。
 
 从 1.7.3 起，插件声明支持从 `0.3.0-rc.1` 开始的整个 DSH 0.3 系列，包括 `0.3.0` 正式版和后续补丁版。此前支持的旧版仍可使用。当前实际验证到 `0.3.0-rc.3`，兼容范围不含 0.4 预发布版和正式版。
 
@@ -321,7 +331,7 @@ ls ~/.dsh/profiles/desktop/node_modules/dsh-packycode-api/node_modules
 
 有输出就是残留：从 npm 安装的包不会自带 `node_modules`，这一份通常来自更早一次「本地路径」安装（`file:` 或直接写路径，而不是 `link:`）。它位于 profile 目录内部，而 DSH 解析插件导入时优先使用 profile 内的副本，所以插件拿到的仍是那份旧依赖 —— 例如 `@deepseek-ai/schemastery` 3.18.2 没有 `Schema.volatile()`，模块在导入阶段就抛错。导入失败时 Loader 不会为这一行创建 fiber，客户端 bundle 也不会被组合，于是模型路由、RPC 通道和设置页全都不会出现。
 
-修复：到**插件**页**卸载**本插件，再用带版本号的包名重新**安装**（例如 `dsh-packycode-api@1.7.3`），然后完全退出并重新打开桌面应用。卸载执行的是 `pnpm remove`，会删掉整个包目录；直接重装或点「更新」只重写文件，不会清掉这份残留。也可以手动删掉上面那个 `node_modules` 再重启。
+修复：到**插件**页**卸载**本插件，再用带版本号的包名重新**安装**（例如 `dsh-packycode-api@1.8.0`），然后完全退出并重新打开桌面应用。卸载执行的是 `pnpm remove`，会删掉整个包目录；直接重装或点「更新」只重写文件，不会清掉这份残留。也可以手动删掉上面那个 `node_modules` 再重启。
 
 **首次安装后，设置页每张卡片都显示 `transport failure for /packycode-api/…: HTTP 405`？** 实际装上的是 1.1.6 或更早的版本，通常是因为安装时只填了包名：安装提示显示的是最新版，pnpm 实际装的却是发布满 24 小时的旧版（见「安装插件」）。这些旧版要等 DSH 重启、重建它的 `connection` 服务之后，才能注册设置通道。所以首次安装后 `/packycode-api` 通道还不存在，请求落到静态页面，返回 405；模型路由和设置页本身照常加载。1.1.7 起首次安装不需要重启。先确认装上的版本：
 

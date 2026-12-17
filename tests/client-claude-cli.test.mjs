@@ -22,7 +22,7 @@ const KEYS = [
 const CLAUDE_COVERAGE = { 'claude-opus-5-5': true, 'claude-sonnet-5-5': true, 'claude-haiku-5-5': true }
 
 /** The built settings page against a channel answering the CLI endpoints from `cli`. */
-async function page(t, cli, { agy = {}, packyAvailable = true } = {}) {
+async function page(t, cli, { agy = {}, codex, packyAvailable = true } = {}) {
   let current = structuredClone(cli)
   const answers = {
     status: () => ({ activeId: 'cc', writable: true, hosts: {}, defaults: {}, keys: KEYS }),
@@ -35,6 +35,11 @@ async function page(t, cli, { agy = {}, packyAvailable = true } = {}) {
         { id: 'gpt', groups: ['codex'], coverage: { 'gpt-6.2-sol': true, 'gpt-6.3-astra': true, 'gemini-4-carbon': true, 'claude-opus-5-5': false }, claudeTransport: { transport: 'http', reason: 'group', groups: [] } },
       ],
     }),
+    'codex-cli/status': () => codex ?? { installed: false },
+    'codex-cli/latest': () => ({ version: codex?.latest }),
+    'codex-cli/install': () => ({ ...codex, install: { action: 'install', state: 'running' } }),
+    'codex-cli/update': () => ({ ...codex, install: { action: 'update', state: 'running' } }),
+    'codex-cli/path': ({ path }) => ({ ...codex, configuredPath: path, path: path || codex.path }),
     'claude-cli/status': () => current,
     'claude-cli/install': () => (current = { ...current, install: { state: 'running', startedAt: 1 } }),
     'claude-cli/update': () => (current = { ...current, install: { state: 'running', action: 'update', startedAt: 1 } }),
@@ -76,6 +81,8 @@ async function page(t, cli, { agy = {}, packyAvailable = true } = {}) {
   const finish = next => { current = { ...current, ...next } }
   return {
     root, calls, timers, card, finish,
+    codexCard: () => root.root.findAllByType('section')
+      .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Codex CLI')),
     agyCard: () => root.root.findAllByType('section')
       .find(node => node.findAllByType('h3').some(heading => text(heading) === 'Antigravity CLI')),
     radios: () => card().findAll(node => node.props.role === 'radio'),
@@ -83,6 +90,54 @@ async function page(t, cli, { agy = {}, packyAvailable = true } = {}) {
     chips: () => root.root.findAll(node => node.type === 'span' && typeof node.props.className === 'string' && node.props.className.includes('pkc-chip')).map(node => [text(node), node.props.title]),
   }
 }
+
+test('the Codex card invokes fixed install/update actions, polls the job, shows the route and saves/resets a host path', async t => {
+  const codex = { installed: false, writable: true, command: 'npm install -g @openai/codex', latest: '0.178.0' }
+  const view = await page(t, INSTALLED, { codex })
+  const card = view.codexCard
+  const button = label => card().find(node => node.type === 'button' && text(node) === label)
+  assert.ok(text(card()).includes(zh.codexMissing))
+  assert.ok(view.chips().some(([label]) => label === zh.keyCodexCli))
+  assert.equal(view.calls.filter(([, name]) => name === 'codex-cli/install').length, 0)
+  await act(async () => button(zh.codexInstall).props.onClick())
+  assert.ok(text(card()).includes(zh.cliInstalling))
+  Object.assign(codex, { installed: true, version: '0.162.0', source: 'npm', path: '/usr/local/bin/codex',
+    install: { state: 'succeeded', action: 'install', to: '0.162.0' }, processes: { live: 2, opened: 3, continued: 4 } })
+  await act(async () => view.timers.find(timer => timer.ms === 2000).fn())
+  assert.ok(text(card()).includes('0.162.0'))
+  assert.ok(text(card()).includes('0.178.0'))
+  assert.ok(text(card()).includes('运行中的 CLI 会话 2 个'))
+  await act(async () => button(zh.codexUpdate).props.onClick())
+  assert.ok(text(card()).includes(zh.cliUpdating))
+  codex.version = '0.178.0'
+  codex.install = { state: 'succeeded', action: 'update', to: '0.178.0' }
+  await act(async () => view.timers.filter(timer => timer.ms === 2000).at(-1).fn())
+  assert.match(text(card()), /已更新到 0\.178\.0/)
+  const input = () => card().findByProps({ 'aria-label': zh.codexCustomPath })
+  const custom = '/custom install/codex'
+  act(() => input().props.onChange({ target: { value: custom } }))
+  await act(async () => card().findByType('form').props.onSubmit({ preventDefault() {} }))
+  await settle()
+  assert.equal(input().props.value, custom)
+  assert.match(text(card()), /路径已保存/)
+  await act(async () => button(zh.codexAuto).props.onClick())
+  assert.equal(input().props.value, '')
+  assert.deepEqual(JSON.parse(JSON.stringify(view.calls.filter(([, method]) => /^codex-cli\/(install|update|path)$/.test(method))
+    .map(([, method, payload]) => [method, payload]))), [
+    ['codex-cli/install', {}], ['codex-cli/update', {}], ['codex-cli/path', { path: custom }], ['codex-cli/path', { path: '' }],
+  ])
+})
+
+test('unverified Codex path and failed update offer an explanation without showing raw process output', async t => {
+  const codex = { installed: false, configuredPath: '/missing/codex', issue: 'missing-path', writable: false,
+    install: { state: 'failed', action: 'update', code: 'different-prefix', detail: 'private process text' } }
+  const view = await page(t, INSTALLED, { codex })
+  const card = view.codexCard()
+  assert.ok(text(card).includes(zh.codexPrefix))
+  assert.ok(text(card).includes(zh.codexInvalidPath))
+  assert.ok(!text(card).includes('private process text'))
+  assert.ok(card.findByProps({ 'aria-label': zh.codexCustomPath }).props.disabled)
+})
 
 test('the CLI card shows the installed CLI and its sessions, with no route to choose', async t => {
   const view = await page(t, INSTALLED)

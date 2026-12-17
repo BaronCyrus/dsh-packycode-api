@@ -15,6 +15,7 @@
 import { DEFAULT_API_HOST, DEFAULT_STATUS_HOST } from './constants.js'
 import { normalizeHost } from './hosts.js'
 import { claudeTransportFor, isClaudeModel } from './claude-transport.js'
+import { isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { isAntigravityModel } from './antigravity-models.js'
 import { pickKeyForModel } from './groups.js'
 import { firstUsableKey } from './key-ring.js'
@@ -39,12 +40,13 @@ const keyId = payload => String(payload?.id ?? '')
  *   web search controller (without one, its endpoints refuse).
  * @returns a handler for `connection.rpc.handle(CHANNEL, handler)`.
  */
-export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, conversationActivity, geminiTerminalReview, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
+export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, claude, codex, conversationActivity, geminiTerminalReview, pluginManager, search, autoReview, modelSelection, routeSettings, composerSettings, gptSettings, images, imageOriginals, diagnostics }) {
   const need = (service, message) => {
     if (service === undefined) throw new Error(message)
     return service
   }
   const cli = () => need(claude, 'PackyCode Claude Code CLI support is unavailable in this runtime')
+  const codexCli = () => need(codex, 'PackyCode Codex CLI management is unavailable in this runtime')
   const manager = () => need(pluginManager, 'PackyCode plugin version is unavailable')
   const webSearch = () => need(search, 'PackyCode web search is unavailable in this runtime')
   const review = () => need(autoReview, 'PackyCode auto review is unavailable in this runtime')
@@ -68,7 +70,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
   /** The composer's estimate uses only public key records and the request chooser's coverage rule. */
   const previewSelection = async (state, model, signal) => {
     const usable = state.keys.filter(entry => !entry.disabled)
-    if (groups && (usable.length > 1 || (usable.length > 0 && (isClaudeModel(model) || isAntigravityModel(model))))) {
+    if (groups && (usable.length > 1 || (usable.length > 0 && (isClaudeModel(model) || isAntigravityModel(model) || isGptResponsesModel(model))))) {
       const timeout = AbortSignal.timeout(DEFAULT_GROUP_WAIT_MS)
       const read = groups.read({ signal: signal ? AbortSignal.any([signal, timeout]) : timeout }).catch(() => undefined)
       if (!groups.hasReading?.()) await read
@@ -76,6 +78,10 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
     const chosen = pickKeyForModel(model, firstUsableKey(state), usable, (id, name) => groups?.covers?.(id, name))
     if (!chosen) return {}
     if (isAntigravityModel(model)) return { keyId: chosen.id, transport: 'antigravity' }
+    if (isGptResponsesModel(model)) {
+      const names = groups?.groupsOf?.(chosen.id)
+      if (names?.length) return { keyId: chosen.id, transport: usesCodexCli(names) ? 'codex' : 'gpt-http' }
+    }
     if (!isClaudeModel(model)) return { keyId: chosen.id }
     const route = claudeTransportFor({ groups: groups?.groupsOf?.(chosen.id) })
     return { keyId: chosen.id, transport: route.transport, groupsKnown: route.reason === 'group' }
@@ -137,6 +143,14 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
       images?.invalidateGroups?.()
       return status()
     },
+    'codex-cli/status': payload => codexCli().status({ force: payload?.force === true }),
+    'codex-cli/latest': async payload => ({ version: await codexCli().latest({ force: payload?.force === true }) }),
+    'codex-cli/path': async payload => {
+      await codexCli().setPath(payload?.path)
+      return codexCli().status({ force: true })
+    },
+    'codex-cli/install': () => { codexCli().install(); return codexCli().status() },
+    'codex-cli/update': () => { codexCli().update(); return codexCli().status() },
     'claude-cli/status': payload => cli().status({ force: payload?.force === true }),
     // Starts the install and answers at once; the panel polls the status
     // instead of holding one request open for minutes.

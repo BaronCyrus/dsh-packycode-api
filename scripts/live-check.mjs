@@ -55,6 +55,7 @@ import {
   createPackyCodeSearchProvider,
   createRouteAdapter,
   createAntigravityTransport,
+  createCodexTransport,
 } from '../lib/index.js'
 
 const PROVIDER = 'packycode'
@@ -62,6 +63,7 @@ const SESSION_ID = 'live-check-session'
 const HOSTS = Object.freeze({ apiHost: 'https://cf.api.fan', statusHost: 'https://www.packyapi.ai' })
 const CHECK_MODELS = [...PACKYCODE_MODEL_IDS]
 const antigravity = createAntigravityTransport()
+const codex = createCodexTransport()
 
 /** In-memory stand-in for the DSH credential-record service. */
 function fakeCredentials() {
@@ -103,7 +105,7 @@ async function routeWith(entries, { groupReader, resolveAttachments, getGptFastM
   for (const [key, label] of entries) await ring.add(key, label)
   const groups = groupReader ?? createGroupReader({ listKeys: () => ring.secrets(), getHosts: () => HOSTS })
   const keys = createKeyChooser({ ring, groups, logger })
-  const adapter = createRouteAdapter({ ring, keys, antigravity, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode })
+  const adapter = createRouteAdapter({ ring, keys, antigravity, codex, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode })
   return { ring, groups, keys, adapter }
 }
 
@@ -339,4 +341,4 @@ async function main() {
   }
 }
 
-try { await main() } finally { await antigravity.close() }
+try { await main() } finally { await Promise.all([antigravity.close(), codex.close()]) }

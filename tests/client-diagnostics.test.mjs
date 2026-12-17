@@ -18,7 +18,7 @@ const SESSIONS = [
 ]
 
 /** The built settings page against a channel that answers the diagnostics endpoints. */
-async function diagnosticsFixture(t, { clipboard = true } = {}) {
+async function diagnosticsFixture(t, { clipboard = true, codex } = {}) {
   const calls = []
   const copied = []
   const answers = {
@@ -26,7 +26,7 @@ async function diagnosticsFixture(t, { clipboard = true } = {}) {
     balance: () => ({ activeId: null, fetchedAt: 1, keys: [] }),
     groups: () => ({ keys: [], descriptions: {} }),
     'diagnostics/sessions': () => ({ sessions: SESSIONS }),
-    'diagnostics/session': payload => ({ format: 'packycode-diagnostics/1', session: { id: payload.sessionId }, totals: { steps: 3, maxTokenSteps: 1 } }),
+    'diagnostics/session': payload => ({ format: 'packycode-diagnostics/1', session: { id: payload.sessionId }, totals: { steps: 3, maxTokenSteps: 1 }, codex }),
   }
   const rpc = { async call(channel, endpoint, payload) {
     assert.equal(channel, '/packycode-api')
@@ -97,4 +97,23 @@ test('without a clipboard API the report is selected for a manual copy', async t
   await page.click(zh.diagGenerate)
   await page.click(zh.diagCopy)
   assert.ok(text(page.card()).includes(zh.diagSelected))
+})
+
+test('Codex diagnostics distinguish retries and final client refusals and clear on session change', async t => {
+  const codex = [
+    { time: '2026-12-16T12:11:30Z', model: 'gpt-6.2-sol', purpose: 'session-title', stage: 'before-tool', kind: 'transport', retry: true, status: 503 },
+    { time: '2026-12-16T12:12:30Z', model: 'gpt-6.2-sol', purpose: 'chat', stage: 'after-tool', kind: 'client-policy', status: 403,
+      requestId: '01M4Q6FJ05BX8Z4SWZ01RXSNSS', groups: ['codex'], cliVersion: '0.178.0',
+      transport: 'app-server', reasoningEffort: 'high', serviceTier: 'default' },
+  ]
+  const page = await diagnosticsFixture(t, { codex })
+  await page.click(zh.diagGenerate)
+  for (const label of [zh.codexTitle, zh.codexChat, zh.codexRetry, zh.codexPolicy, zh.codexAfterTool, '0.178.0', 'HTTP 403',
+    codex[1].requestId, 'app-server', 'high', 'default']) {
+    assert.ok(text(page.card()).includes(label))
+  }
+  await page.click(zh.diagCopy)
+  assert.deepEqual(JSON.parse(page.copied[0]).codex, codex)
+  await act(async () => page.select().props.onChange({ target: { value: 'session-old' } }))
+  assert.ok(!text(page.card()).includes(codex[1].requestId))
 })

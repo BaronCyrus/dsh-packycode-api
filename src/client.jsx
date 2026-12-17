@@ -16,7 +16,7 @@ import { ANTIGRAVITY_MODELS, GEMINI_GROUP } from './antigravity-models.js'
 import { compareSemver } from './semver.js'
 import { en, zh } from './client-copy.js'
 import { STYLE } from './client-style.js'
-import { isGptResponsesModel } from './gpt-fast-mode.js'
+import { GPT_MODEL_IDS, isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { GPT_CONTEXT_WINDOWS } from './gpt-settings.js'
 import { installImagePresentation, PackyCodeImagesCard, PackyCodeImageShortcut } from './client-images.jsx'
 import { fill, KeyBalance, QuotaHover } from './client-balance.jsx'
@@ -25,6 +25,7 @@ import { DiagnosticsCard } from './client-diagnostics.jsx'
 import { installGeminiTerminalReview } from './client-gemini-terminal.jsx'
 import { CLAUDE_TASKS, claudeTaskNode } from './claude-tasks.js'
 import { ClaudeTaskList, ClaudeToolCard } from './client-claude-tool.jsx'
+import { CodexToolCard } from './client-codex-tool.jsx'
 
 const NS = 'settings.packyCodeApi'
 const PROVIDER = 'packycode'
@@ -44,7 +45,7 @@ const FOREIGN_NAMES = { codex: 'Codex', kimi: 'Kimi' }
 /** The catalog's models by family, for the "reaches" line under each key. */
 const MODEL_FAMILIES = [
   ['DeepSeek', ['deepseek-flash', 'deepseek-v4-pro']],
-  ['GPT', ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']],
+  ['GPT', GPT_MODEL_IDS],
   ['Grok', ['grok-4.7']],
   ['Hunyuan', ['hy4']],
   ['Gemini', Object.keys(ANTIGRAVITY_MODELS)],
@@ -250,6 +251,13 @@ function KeyGroups({ group, descriptions, loading, t }) {
         </div>
       )}
       <ClaudeRoute group={group} t={t} />
+      {names.length > 0 && (usesCodexCli(names) || reach.some(family => family.name === 'GPT' && family.reached.length > 0)) &&
+        <div className="pkc-groups">
+          <span className="pkc-chip" data-tone={usesCodexCli(names) ? 'info' : 'neutral'}
+            title={t(usesCodexCli(names) ? 'keyCodexHint' : 'keyGptHttpHint')}>
+            {t(usesCodexCli(names) ? 'keyCodexCli' : 'keyGptHttp')}
+          </span>
+        </div>}
       {names.includes(GEMINI_GROUP) && <p className="pkc-note">{t('keyAntigravityHint')}{' '}
         <a className="pkc-link" href="https://docs.packyapi.com/docs/cli/9-antigravity.html" target="_blank" rel="noopener noreferrer">{t('agyInstallGuide')}</a>
       </p>}
@@ -988,7 +996,10 @@ function useCliControls(call) {
     const id = ++revision.current
     try {
       const value = await call(method, payload)
-      if (id === revision.current) setCli(value)
+      if (id === revision.current) {
+        setCli(value)
+        return value
+      }
     } catch (failure) {
       if (reportFailure && id === revision.current) setError(clearMessage(failure))
     }
@@ -1014,12 +1025,102 @@ function useCliControls(call) {
     }, INSTALL_POLL_MS)
     return () => window.clearInterval(timer)
   }, [read, installing])
-  const action = name => {
+  const action = (name, payload = {}) => {
     setError(undefined)
     setSubmitting(true)
-    return read(name, {}).finally(() => setSubmitting(false))
+    return read(name, payload).finally(() => setSubmitting(false))
   }
-  return { cli, checking, running: submitting || installing, error, check, install: () => action('install'), update: () => action('update') }
+  return { cli, checking, running: submitting || installing, error, check, install: () => action('install'), update: () => action('update'),
+    savePath: path => action('path', { path }) }
+}
+
+function CodexCliCard({ call, t }) {
+  const callCli = react.useCallback(async (method, payload) => {
+    try { return await call('codex-cli/' + method, payload) } catch (error) {
+      if (method !== 'path') throw error
+      throw new Error(t(error?.message?.includes('save') ? 'codexPathSaveFailed' : 'codexInvalidPath'))
+    }
+  }, [call, t])
+  const { cli, checking, running, error, check, install, update, savePath } = useCliControls(callCli)
+  const [draft, setDraft] = react.useState()
+  const [latest, setLatest] = react.useState()
+  const [saved, setSaved] = react.useState(false)
+  const revision = react.useRef(0)
+  const readLatest = react.useCallback(async force => {
+    const id = ++revision.current
+    try {
+      const value = await callCli('latest', { force })
+      if (id === revision.current) setLatest(value?.version ?? null)
+    } catch { if (id === revision.current) setLatest(null) }
+  }, [callCli])
+  react.useEffect(() => {
+    void readLatest(false)
+    return () => { revision.current++ }
+  }, [readLatest])
+  const configured = cli?.configuredPath ?? ''
+  const busy = running || checking
+  const issue = cli?.issue
+  const ready = cli?.installed && cli.version && !issue
+  const result = cli?.install
+  const updating = result?.state === 'running' && result.action === 'update'
+  const available = compareSemver(cli?.version, latest) === -1
+  const message = {
+    'npm-missing': 'cliNpmMissing', 'brew-missing': 'codexBrewMissing', network: 'cliNetwork',
+    'different-prefix': 'codexPrefix', permission: 'codexPermission', timeout: 'cliTimeout',
+    'not-installed': 'cliUpdateNotInstalled', 'not-updated': 'codexNotUpdated', unverified: 'codexUnverified',
+  }[result?.code]
+  const save = async path => {
+    if (await savePath(path)) { setDraft(undefined); setSaved(true) }
+  }
+  return <Card title="Codex CLI" aside={<Button disabled={busy} onClick={() => {
+    void readLatest(true)
+    return check(true)
+  }}>{checking ? t('refreshing') : t('cliRecheck')}</Button>}>
+    <p className="pkc-note">{t('codexIntro')}</p>
+    {!cli && !error && <p className="pkc-note" role="status">{t('codexChecking')}</p>}
+    {cli && <>
+      <div className="pkc-status" role="status">
+        <span className="pkc-dot" data-tone={ready ? 'success' : 'warn'} />
+        <b>{ready ? t('cliInstalled') : t(cli.installed ? 'codexBroken' : 'codexMissing')}</b>
+        {cli.version && <span>{cli.version}</span>}
+        {cli.source && <span className="pkc-chip" data-tone="neutral">{{ npm: 'npm', brew: 'Homebrew', native: t('codexNative') }[cli.source]}</span>}
+        {latest && <span className="pkc-meta">{fill(t('codexLatest'), { version: latest })}</span>}
+        {latest === null && <span className="pkc-meta">{t('codexLatestUnknown')}</span>}
+      </div>
+      {cli.path && <span className="pkc-meta">{t('cliPath')} <span className="pkc-mono">{cli.path}</span></span>}
+      {cli.processes && <span className="pkc-meta">{fill(t('cliProcesses'), cli.processes)}</span>}
+      {issue && <p className="pkc-error" role="alert">{t(issue === 'unsupported' ? 'codexUnsupported'
+        : issue === 'broken' ? 'codexUnverified' : 'codexInvalidPath')}</p>}
+      {!cli.installed && !configured && !issue && <div className="pkc-split">
+        <Button variant="primary" disabled={busy} onClick={install}>{running ? t('cliInstalling') : t('codexInstall')}</Button>
+        <span className="pkc-mono">{cli.command}</span>
+      </div>}
+      {(updating || (cli.installed && (available || issue))) && <div className="pkc-split">
+        <Button disabled={busy} onClick={update}>{updating ? t('cliUpdating') : t('codexUpdate')}</Button>
+        <span className="pkc-mono">{cli.updateCommand}</span>
+      </div>}
+      {result?.state === 'succeeded' && result.to === cli.version && <p className="pkc-note" role="status">
+        {result.action === 'install' ? t('cliInstallSucceeded') : fill(t('cliUpdateSucceeded'), { version: result.to })}
+      </p>}
+      {result?.state === 'failed' && <p className="pkc-error" role="alert">
+        {t(message ?? (result.action === 'install' ? 'cliInstallFailed' : 'codexUpdateFailed'))}
+      </p>}
+      <details className="pkc-codex-path" open={configured || issue === 'invalid-path' ? true : undefined}>
+        <summary>{t('codexCustomPath')}</summary>
+        <p className="pkc-note">{t('codexPathHint')}</p>
+        <form className="pkc-form" onSubmit={event => { event.preventDefault(); void save((draft ?? configured).trim()) }}>
+          <input className="pkc-input pkc-mono" aria-label={t('codexCustomPath')} spellCheck={false}
+            disabled={!cli.writable || busy} placeholder={cli.path || t('codexAuto')} value={draft ?? configured}
+            onChange={event => { setSaved(false); setDraft(event.target.value) }} />
+          <Button type="submit" variant="primary" disabled={!cli.writable || busy || (draft ?? configured).trim() === configured}>{t('codexSavePath')}</Button>
+          <Button disabled={!cli.writable || busy || (!configured && issue !== 'invalid-path')} onClick={() => save('')}>{t('codexAuto')}</Button>
+        </form>
+        {!cli.writable && <p className="pkc-note">{t('notWritable')}</p>}
+      </details>
+      {saved && !error && <p className="pkc-note" role="status">{t('codexPathSaved')}</p>}
+    </>}
+    {error && <p className="pkc-error" role="alert">{error}</p>}
+  </Card>
 }
 
 function AntigravityCliCard({ rpc, t }) {
@@ -1324,6 +1425,7 @@ function PackyCodeSection({ rpc, t }) {
       <AccountsCard call={call} t={t} />
       <PackyCodeImagesCard call={call} t={t} />
       <ClaudeCliCard call={call} t={t} />
+      <CodexCliCard call={call} t={t} />
       <AntigravityCliCard rpc={rpc} t={t} />
       <ModelsCard call={call} t={t} />
       <SearchCard call={call} t={t} />
@@ -1443,6 +1545,7 @@ function PackyCodeComposerQuota({ rpc, t, directory, sessionId, session }) {
   const routeLabel = ({
     http: t('keyClaudeHttp'), cli: t(selected?.groupsKnown === false ? 'composerClaudeUnknown' : 'keyClaudeCli'),
     antigravity: 'Antigravity CLI',
+    codex: t('keyCodexCli'), 'gpt-http': t('keyGptHttp'),
   })[selected?.transport]
   // A key whose balance read failed is still usable; say the read failed
   // instead of claiming there is no key.
@@ -1651,6 +1754,9 @@ export function apply(ctx) {
   ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
     name: 'tool.call.toolview', key: 'claude_code', inject: () => ({ t }),
   }, ClaudeToolCard))
+  ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+    name: 'tool.call.toolview', key: 'codex_cli', inject: () => ({ t }),
+  }, CodexToolCard))
   ctx.inject(['uiConversation'], scope => {
     const events = scope.get('uiConversation')?.events
     if (typeof events?.register !== 'function') return

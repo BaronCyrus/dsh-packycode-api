@@ -29,9 +29,15 @@ import {
   locateClaudeBinary,
   resolveSpawnCommand,
 } from './claude-binary.js'
-import { nvmBinDirs, pathFor, searchPath, withProgramDirOnPath } from './locate.js'
-import { compareSemver, parseSemver } from './plugin-version.js'
-import { ambientFetch, boundedFetch } from './request.js'
+import { pathFor, withProgramDirOnPath } from './locate.js'
+import { compareSemver } from './plugin-version.js'
+import { createCliLatestReader, locateNpm } from './cli-npm.js'
+
+export { locateNpm, npmCandidates } from './cli-npm.js'
+
+export function createClaudeLatestReader({ url = CLAUDE_NPM_LATEST_URL, ...options } = {}) {
+  return createCliLatestReader({ ...options, url })
+}
 
 const ALLOW_SCRIPTS = `--allow-scripts=${CLAUDE_NPM_PACKAGE}`
 export const CLAUDE_INSTALL_COMMAND = `npm install -g ${CLAUDE_NPM_PACKAGE} ${ALLOW_SCRIPTS}`
@@ -55,11 +61,6 @@ const INSTALL_TIMEOUT_MS = 15 * 60 * 1000
 /** A detection is reused this long; the panel's refresh and an install bypass it. */
 const DETECTION_TTL_MS = 5 * 60 * 1000
 const MAX_CAPTURE_CHARS = 64 * 1024
-const LATEST_TIMEOUT_MS = 10_000
-/** The newest release is read again after this long; the panel's refresh bypasses it. */
-const LATEST_TTL_MS = 30 * 60 * 1000
-/** An unanswered read is retried sooner, so one network blip does not hide an update for long. */
-const LATEST_RETRY_MS = 2 * 60 * 1000
 const DETAIL_LINES = 8
 const DETAIL_CHARS = 800
 
@@ -82,42 +83,6 @@ function detailOf(...texts) {
     .filter(line => line.trim() !== '')
   const tail = lines.slice(-DETAIL_LINES).join('\n')
   return tail.length > DETAIL_CHARS ? tail.slice(-DETAIL_CHARS) : tail
-}
-
-/**
- * Where npm usually lives, in the order tried after PATH.
- * @param options - platform, home, environment, the host's own Node, and a directory reader.
- * @returns absolute candidate paths.
- */
-export function npmCandidates({ platform = process.platform, home = homedir(), env = process.env, execPath = process.execPath, readdir } = {}) {
-  const path = pathFor(platform)
-  const name = platform === 'win32' ? 'npm.cmd' : 'npm'
-  const beside = typeof execPath === 'string' && execPath !== '' ? [path.join(path.dirname(execPath), name)] : []
-  if (platform === 'win32') {
-    return [
-      ...beside,
-      ...(env.NVM_SYMLINK ? [path.join(env.NVM_SYMLINK, name)] : []),
-      path.join(env.ProgramFiles ?? 'C:\\Program Files', 'nodejs', name),
-    ]
-  }
-  return [
-    ...beside,
-    '/opt/homebrew/bin/npm',
-    '/usr/local/bin/npm',
-    path.join(home, '.volta', 'bin', 'npm'),
-    ...nvmBinDirs({ home, env, platform, readdir }).map(directory => path.join(directory, 'npm')),
-  ]
-}
-
-/**
- * Locate npm: PATH first (the one the user's terminal runs), then the usual places.
- * @param options - as {@link npmCandidates}, plus an existence check.
- * @returns an absolute path, or undefined.
- */
-export function locateNpm({ platform = process.platform, home = homedir(), env = process.env, execPath = process.execPath, exists = existsSync, readdir } = {}) {
-  const onPath = searchPath(platform === 'win32' ? ['npm.cmd'] : ['npm'], { platform, env, exists })
-  if (onPath !== undefined) return onPath
-  return npmCandidates({ platform, home, env, execPath, readdir }).find(candidate => exists(candidate))
 }
 
 /**
@@ -158,52 +123,6 @@ export function explainNpmFailure(result) {
   if (/\bENOTFOUND\b|\bETIMEDOUT\b|\bECONNRESET\b|\bECONNREFUSED\b|network/iu.test(detail)) return { code: 'network', detail }
   if (/timed out after/iu.test(detail)) return { code: 'timeout', detail }
   return { code: 'failed', detail: detail === '' ? `npm exited with code ${result?.code ?? 'unknown'}` : detail }
-}
-
-/**
- * The newest Claude Code CLI version on npm, read host-side with a timeout
- * and redirects refused. A read never throws: no answer is `undefined`, which
- * offers no update.
- * @param options - fetch, registry URL, timeout, cache lifetimes and clock.
- * @returns `{ read({ force }), peek() }`.
- */
-export function createClaudeLatestReader({
-  fetchImpl = ambientFetch,
-  url = CLAUDE_NPM_LATEST_URL,
-  timeoutMs = LATEST_TIMEOUT_MS,
-  ttlMs = LATEST_TTL_MS,
-  retryMs = LATEST_RETRY_MS,
-  now = () => Date.now(),
-} = {}) {
-  let cached
-  let inFlight
-  const load = async () => {
-    let version
-    try {
-      const response = await boundedFetch(url, { headers: { Accept: 'application/json' } }, { fetchImpl, timeoutMs })
-      if (response.ok) version = (await response.json())?.version
-    } catch {
-      version = undefined
-    }
-    return { version: parseSemver(version) === undefined ? undefined : version, fetchedAt: now() }
-  }
-  return Object.freeze({
-    async read({ force = false } = {}) {
-      const lifetime = cached?.version === undefined ? retryMs : ttlMs
-      if (!force && cached !== undefined && now() - cached.fetchedAt < lifetime) return cached.version
-      if (inFlight === undefined) {
-        inFlight = load().then(value => {
-          cached = value
-          return value
-        }).finally(() => {
-          inFlight = undefined
-        })
-      }
-      return (await inFlight).version
-    },
-    /** The last version read, without a request. */
-    peek: () => cached?.version,
-  })
 }
 
 /**

@@ -56,19 +56,6 @@ async function route(t, { getGptFastMode, getGptContextWindow } = {}) {
   return { adapter, bodies, send }
 }
 
-test('GPT-6.1 Terra takes each documented effort through the route, and off as effort none', async t => {
-  const { bodies, send } = await route(t)
-  for (const reasoningEffort of ['off', 'low', 'medium', 'high', 'xhigh', 'max']) {
-    const body = await send('gpt-6.1-terra', { reasoningEffort })
-    assert.equal(body.model, 'gpt-6.1-terra')
-    // The Codex group refuses a Responses request without it.
-    assert.equal(body.prompt_cache_key, 'gpt-6.1-terra-session')
-    // PackyCode passes `none` through to Terra, which then answers without reasoning.
-    assert.equal(body.reasoning.effort, reasoningEffort === 'off' ? 'none' : reasoningEffort)
-  }
-  assert.equal(bodies.length, 6)
-})
-
 test('GPT-6.2 Sol and GPT-6.3 Astra send every offered reasoning effort on Responses', async t => {
   const { send } = await route(t)
   for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra']) {
@@ -84,7 +71,7 @@ test('GPT sends DSH\'s tools with strict false, so the model may leave the sandb
   const { send } = await route(t)
   // Without `strict`, PackyCode's GPT route made the model fill every optional
   // parameter, and edit/write refused the empty justification it gave.
-  for (const model of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']) {
+  for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra']) {
     const [tool] = (await send(model, { reasoningEffort: 'high', tools: [BASH] })).tools
     assert.equal(tool.name, 'bash', model)
     assert.equal(tool.strict, false, model)
@@ -123,7 +110,7 @@ test('a GPT chat budgets the reply against its prepared window, while a summary 
 test('GPT Fast mode sends service_tier priority only for GPT chat turns, and switches immediately on the next request', async t => {
   let fast = false
   const { adapter, bodies, send } = await route(t, { getGptFastMode: () => fast })
-  const gptModels = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra']
+  const gptModels = ['gpt-6.2-sol', 'gpt-6.3-astra']
   const otherResponsesModels = ['deepseek-flash', 'deepseek-v4-pro', 'grok-4.7', 'hy4']
 
   // Off by default: no service_tier on any model.
@@ -132,7 +119,7 @@ test('GPT Fast mode sends service_tier priority only for GPT chat turns, and swi
     assert.equal(Object.hasOwn(body, 'service_tier'), false, `${model} off`)
   }
 
-  // Turn on: all three GPT models send service_tier: "priority" while keeping prompt_cache_key and strict: false.
+  // Turn on: both GPT models send service_tier: "priority" while keeping prompt_cache_key and strict: false.
   fast = true
   for (const model of gptModels) {
     const body = await send(model, { reasoningEffort: 'high', tools: [BASH] })

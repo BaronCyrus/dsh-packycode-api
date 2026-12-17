@@ -65,8 +65,9 @@ test('GPT context length is a volatile three-way choice and keeps the full catal
 
 test('isGptResponsesModel matches only GPT chat models on openai-responses', () => {
   const gptIds = PACKYCODE_MODELS.filter(isGptResponsesModel).map(model => model.id)
-  assert.deepEqual(gptIds, ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra'])
+  assert.deepEqual(gptIds, ['gpt-6.2-sol', 'gpt-6.3-astra'])
   assert.equal(isGptResponsesModel('gpt-6.2-sol'), true)
+  assert.equal(isGptResponsesModel('gpt-6.1-terra'), false)
   assert.equal(isGptResponsesModel('gpt-image-2.6-flare'), false)
   assert.equal(isGptResponsesModel('deepseek-flash'), false)
   assert.equal(isGptResponsesModel('claude-opus-5-5'), false)
@@ -204,13 +205,13 @@ for (const generation of ['0.1', '0.2']) {
         return responsesStream()
       }
       if (pathname === '/v1/chat/completions') {
-        return Response.json({ error: { message: '当前令牌未覆盖供应商（已选分组=[codex]）' } }, { status: 400 })
+        return Response.json({ error: { message: '当前令牌未覆盖供应商（已选分组=[azure-officially]）' } }, { status: 400 })
       }
       return Response.json({ data: [] })
     })
 
     const credentials = fakeCredentials()
-    await new PackyCodeKeyRing(credentials).add('sk-gpt-fast-fixture-0001', 'Codex key')
+    await new PackyCodeKeyRing(credentials).add('sk-gpt-fast-fixture-0001', 'HTTP key')
 
     const settings = {
       writable: true,

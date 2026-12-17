@@ -67,12 +67,13 @@ test('long sessions keep only the newest records of each kind', () => {
 })
 
 /** The service over a fake session query, ring and group reader. */
-function service({ sessions = [], withQuery = true } = {}) {
+function service({ sessions = [], withQuery = true, codexEvents } = {}) {
   const reads = []
   const query = { listSessions: async () => sessions }
   return {
     reads,
     diagnostics: createDiagnostics({
+      codexEvents,
       sessionQuery: () => (withQuery ? query : undefined),
       readEvents: async (sessionId, signal) => { reads.push({ sessionId, signal }); return events },
       ring: { list: async () => ({ keys: [{ id: 'k1', label: 'Alice personal key', active: true }, { id: 'k2', label: 'Spare', active: false, disabled: true }] }) },
@@ -82,6 +83,22 @@ function service({ sessions = [], withQuery = true } = {}) {
     }),
   }
 }
+
+test('Codex refusal records are projected only for a selected known session', async () => {
+  const item = { time: new Date().toISOString(), model: 'gpt-6.2-sol', cliVersion: '0.178.0',
+    groups: ['codex'], status: 403, kind: 'client-policy', stage: 'after-tool', retry: false }
+  const seen = []
+  const { diagnostics } = service({
+    sessions: [{ header: { id: 'chat-a' } }, { header: { id: 'chat-b' } }],
+    codexEvents(id) { seen.push(id); return id === 'chat-a' ? [item] : [] },
+  })
+  const report = await diagnostics.read({ sessionId: 'chat-a' })
+  assert.deepEqual(report.codex, [item])
+  assert.ok(!JSON.stringify(report).includes(KEY))
+  assert.equal((await diagnostics.read({ sessionId: 'chat-b' })).codex, undefined)
+  assert.equal((await diagnostics.read({ sessionId: 'unknown' })).codex, undefined)
+  assert.deepEqual(seen, ['chat-a', 'chat-b'])
+})
 
 test('the picker lists recent top-level sessions without their paths', async () => {
   const sessions = [

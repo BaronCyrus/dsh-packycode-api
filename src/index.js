@@ -57,7 +57,10 @@ import { currentRequest } from './request-context.js'
 import { createNetworkLog } from './network.js'
 import { createPackyCodePluginManager } from './plugin-version.js'
 import { createComposerSettingsController, DEFAULT_SHOW_COMPOSER_BALANCE } from './composer-settings.js'
-import { DEFAULT_GPT_FAST_MODE } from './gpt-fast-mode.js'
+import { DEFAULT_GPT_FAST_MODE, isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
+import { createCodexBridge } from './codex-agent.js'
+import { createCodexCliManager } from './codex-install.js'
+import { createCodexTransport } from './codex-transport.js'
 import { createGptSettingsController, DEFAULT_GPT_CONTEXT_WINDOW, GPT_CONTEXT_WINDOWS } from './gpt-settings.js'
 import { connectSettings, fieldValue, live, unwritable } from './preferences.js'
 import { createRouteAdapter } from './route.js'
@@ -99,6 +102,8 @@ export const Config = z.object({
   imageQuality: live(z.union([...IMAGE_QUALITIES]).default('auto')),
   /** Path to the Claude Code CLI; empty means "the usual install places, then PATH". */
   claudeCliPath: live(z.string().default('')),
+  /** A host executable, never a command line. Empty means automatic discovery. */
+  codexCliPath: live(z.string().default('')),
   /**
    * Which model DSH's official 自动审查 reviews with: `jev-1.14.0` or
    * `deepseek-flash` through PackyCode, or `session` for its own default. A
@@ -158,6 +163,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     imageModel: fieldValue(config?.imageModel),
     imageQuality: fieldValue(config?.imageQuality),
     claudeCliPath: fieldValue(config?.claudeCliPath),
+    codexCliPath: fieldValue(config?.codexCliPath),
     autoReviewModel: fieldValue(config?.autoReviewModel),
     maxRetries: fieldValue(config?.maxRetries),
     streamIdleTimeoutMs: fieldValue(config?.streamIdleTimeoutMs),
@@ -202,6 +208,7 @@ function mountPackyCode(ctx, config, profileFiber) {
       if (turn !== undefined) {
         turn.keyId = keyId
         if (isAntigravityModel(model)) turn.transport = 'antigravity'
+        if (isGptResponsesModel(model)) turn.transport = usesCodexCli(groups.groupsOf(keyId)) ? 'codex' : 'gpt-http'
       }
     },
   })
@@ -304,6 +311,19 @@ function mountPackyCode(ctx, config, profileFiber) {
     }),
     logger: ctx.logger,
   })
+  const codexCli = createCodexCliManager({ explicitPath: () => fieldValue(source()?.codexCliPath) })
+  ctx.effect(() => () => codexCli.close(), 'packycode-api: Codex CLI management')
+  const codexBridge = createCodexBridge({ serviceFor })
+  const codex = createCodexTransport({
+    binary: codexCli.binary,
+    revision: codexCli.revision,
+    groupsFor: key => groups.groupsOf(keys.idOf(key)),
+    access(request) {
+      const agent = ctx.get?.('agents')?.currentInitiator?.()
+      return codexBridge.access(agent, request)
+    },
+  })
+  ctx.effect(() => () => { codexBridge.close(); return codex.close() }, 'packycode-api: Codex CLI processes')
   const geminiReview = createAntigravityReviewBridge({ serviceFor })
   ctx.effect(() => () => geminiReview.close(), 'packycode-api: Gemini Auto review tools')
   const terminalReview = createWindowsTerminalReview()
@@ -359,7 +379,13 @@ function mountPackyCode(ctx, config, profileFiber) {
   const claudeTransportOf = keyId => claudeTransportFor({ groups: keyId === undefined ? undefined : groups.groupsOf(keyId) })
   /** Sessions whose running turn is Claude Code's; it may be waiting for DSH's tool results. */
   const cliTurns = new WeakSet()
-  ctx.on?.('session/disposed', session => { runningTurns.delete(session.id); geminiReview.detach(session.id); antigravity.closeSession(session.id) })
+  ctx.on?.('session/disposed', session => {
+    runningTurns.delete(session.id)
+    codexBridge.detach(session.id)
+    void codex.closeSession(session.id, true)
+    geminiReview.detach(session.id)
+    void antigravity.closeSession(session.id)
+  })
   /** Read the active key's groups in the background, for the routes still to come. */
   const readGroupsSoon = () => { void keys.active().then(key => (key === undefined ? undefined : keys.awaitGroups?.(key.id))).catch(() => undefined) }
   // A session that opens reads them before its first turn needs them.
@@ -372,6 +398,7 @@ function mountPackyCode(ctx, config, profileFiber) {
    * stays there to its end, even if a group reading arrives during it.
    */
   ctx.on?.('session/event', (session, event) => {
+    if (['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode'].includes(event?.type)) void codex.closeSession(session.id)
     if (['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode', 'turn/end'].includes(event?.type)) void antigravity.endReviewTurn(session.id)
     if (revokesAntigravityAccess(event)) {
       terminalReview.clear(session)
@@ -379,6 +406,8 @@ function mountPackyCode(ctx, config, profileFiber) {
       return
     }
     if (event?.type === 'turn/end') {
+      codexBridge.detach(session.id)
+      void codex.endTurn(session.id)
       geminiReview.detach(session.id)
       cliTurns.delete(session)
       runningTurns.delete(session.id)
@@ -389,6 +418,17 @@ function mountPackyCode(ctx, config, profileFiber) {
     try { agent = ctx.get?.('agents')?.currentInitiator?.() } catch { return }
     if (agent === undefined || agent.session !== session) return
     const next = nextModelOf(agent)
+    if (next.provider === PROVIDER && isGptResponsesModel(next.model)) {
+      const keyId = keys.idFor(next.model)
+      const names = keyId && groups.groupsOf(keyId)
+      // DSH snapshots available tools before key resolution. Reserve the
+      // inert receipt on a cold start, then strip it from all model inputs.
+      if (!names?.length || usesCodexCli(names)) codexBridge.attach(agent)
+      else codexBridge.detach(session.id)
+    } else {
+      codexBridge.detach(session.id)
+      void codex.closeSession(session.id)
+    }
     if (next.provider === PROVIDER && isAntigravityModel(next.model)) geminiReview.attach(agent)
     else {
       geminiReview.detach(session.id)
@@ -416,6 +456,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     getRouteSettings: routeSettings.read,
     getGptFastMode: () => gptSettings.read().gptFastMode,
     getGptContextWindow: () => gptSettings.read().gptContextWindow,
+    codex,
     antigravity,
     claudeCli: Object.freeze({
       followsGroups: () => true,
@@ -611,6 +652,18 @@ function mountPackyCode(ctx, config, profileFiber) {
       }
     },
     pluginManager: createPackyCodePluginManager(),
+    codex: {
+      status: async options => ({
+        ...await codexCli.status(options), processes: codex.stats(), writable: gptPreference.writable === true,
+      }),
+      latest: codexCli.latest,
+      install: codexCli.install,
+      update: codexCli.update,
+      setPath: path => {
+        if (!gptPreference.writable) throw new Error('PackyCode settings are not writable in this profile')
+        return codexCli.setPath(path, patch => gptPreference.set(patch))
+      },
+    },
     claude: Object.freeze({
       async status({ force = false } = {}) {
         return { ...(await claudeCli.status({ force })), processes: cliTransport.stats() }
@@ -637,6 +690,7 @@ function mountPackyCode(ctx, config, profileFiber) {
       groups,
       secrets: async () => (await Promise.all([ring.secrets(), imageRing.secrets()])).flat().map(entry => entry.key),
       ownPackageJsonUrl: new URL('../package.json', import.meta.url),
+      codexEvents: codex.events,
       network,
     }),
   })
@@ -729,6 +783,8 @@ export { createPackyCodeImageClient, createPackyCodeImageTool, decodeImagePng, I
 export { assertApiKey, PackyCodeKeyRing } from './key-ring.js'
 export { createPackyCodeProvider, guardKeyRotation } from './provider.js'
 export { createAntigravityTransport } from './antigravity-transport.js'
+export { createCodexTransport } from './codex-transport.js'
+export { createCodexBridge, codexAccess, CODEX_TOOL } from './codex-agent.js'
 export { isAntigravityModel } from './antigravity-models.js'
 export { createPackyCodeProfile, createRouteAdapter, withoutReviewTemperature } from './route.js'
 export {

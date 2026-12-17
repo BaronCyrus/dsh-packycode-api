@@ -12,8 +12,8 @@
  *
  * Effort levels come from each vendor's documentation, because an effort the
  * model does not support is refused before the request is sent: Claude Fable
- * 5.2 and Opus 5.5 (platform.claude.com effort docs), GPT-6.2 Sol, GPT-6.3
- * Astra and GPT-6.1 Terra `reasoning.effort` (developers.openai.com), DeepSeek
+ * 5.2 and Opus 5.5 (platform.claude.com effort docs), GPT-6.2 Sol and GPT-6.3
+ * Astra `reasoning.effort` (developers.openai.com), DeepSeek
  * thinking mode (`low|high|max` effort, or off, for Flash
  * and V4 Pro alike), Grok 4.7
  * (docs.x.ai/developers/grok-4-7), Hy4 (`high` or `no_think`, TokenHub's
@@ -65,21 +65,6 @@ const DEEPSEEK_LEVELS = Object.freeze({
  */
 const ALWAYS_THINKING_LEVELS = Object.freeze({
   off: null,
-  minimal: null,
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: 'max',
-})
-
-/**
- * GPT-6.1 Terra documents `reasoning.effort` none | low | medium | high |
- * xhigh | max, and PackyCode passes its `none` through (no reasoning tokens),
- * so `off` keeps pi-ai's default and sends `none`. `minimal` is not
- * documented; the gateway answers it as `none`.
- */
-const TERRA_LEVELS = Object.freeze({
   minimal: null,
   low: 'low',
   medium: 'medium',
@@ -157,24 +142,6 @@ export const PACKYCODE_MODELS = Object.freeze([
     contextWindow: 1_050_000,
     maxTokens: 128_000,
     thinkingLevelMap: ALWAYS_THINKING_LEVELS,
-    compat: GPT_COMPAT,
-  }),
-  Object.freeze({
-    // developers.openai.com/api/docs/models/gpt-6.1-terra: Responses and Chat
-    // Completions (tool calling needs Responses); text and image input;
-    // 1,050,000 context, 128,000 output. PackyCode serves it to `codex` and
-    // `codex-sale`, not `azure-officially`.
-    id: 'gpt-6.1-terra',
-    name: 'GPT-6.1 Terra',
-    api: 'openai-responses',
-    provider: PROVIDER,
-    baseUrl: RESPONSES_BASE,
-    reasoning: true,
-    input: Object.freeze(['text', 'image']),
-    cost: NO_COST,
-    contextWindow: 1_050_000,
-    maxTokens: 128_000,
-    thinkingLevelMap: TERRA_LEVELS,
     compat: GPT_COMPAT,
   }),
   Object.freeze({

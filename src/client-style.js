@@ -54,6 +54,12 @@ export const STYLE = `
 .pkc-task-list summary{width:fit-content;cursor:pointer}
 .pkc-task-list ul{margin:6px 0;padding-inline-start:22px;overflow-wrap:anywhere}
 .pkc-mirror{min-width:0;font-size:13px}
+.pkc-codex-path summary{cursor:pointer;font-size:13px}
+.pkc-codex-path[open] summary,.pkc-codex-path .pkc-note{margin-bottom:8px}
+.pkc-codex-event{display:grid;gap:5px;min-width:0;padding-block:6px}
+.pkc-codex-event .pkc-chip{white-space:normal;overflow-wrap:anywhere}
+.pkc-mirror-body .pkc-patch{min-width:0;display:grid;gap:6px}
+.pkc-mirror-body .pkc-patch .pkc-mono{flex:1;min-width:0}
 .pkc-mirror-toggle{display:flex;align-items:baseline;gap:8px;max-width:100%;padding:3px 0;border:0;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer}
 .pkc-mirror-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pkc-mirror-toggle .pkc-meta{flex:none}

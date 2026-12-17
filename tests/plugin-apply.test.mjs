@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { channel } from 'node:diagnostics_channel'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import dns from 'node:dns'
 import test from 'node:test'
 
@@ -63,6 +66,36 @@ function stubContext() {
 /** A configured CLI path that cannot exist, so no test starts a real Claude Code CLI. */
 const NO_CLI = '/nonexistent/packycode-test-claude-cli'
 
+for (const legacy of [true, false]) test('Codex CLI path round trips through ' + (legacy ? 'settings sections' : 'volatile settings') + ' and the registered RPC', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'packy-cli-space '))
+  const file = join(directory, process.platform === 'win32' ? 'node_modules/@openai/codex/bin/codex.js' : 'codex')
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(join(dirname(file), 'package.json'), '{"type":"module"}')
+  await writeFile(file, await readFile(new URL('fixtures/fake-codex.mjs', import.meta.url)), { mode: 0o755 })
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const { ctx, registered } = stubContext()
+  const values = { codexCliPath: join(directory, 'missing', 'codex') }
+  const writes = []
+  ctx.settings = {
+    writable: true, configure() {},
+    update: async (_, patch) => { writes.push(patch); Object.assign(values, patch) },
+    ...(legacy ? { installSection(_ctx, _namespace, _schema, _initial, hooks) { hooks.setSource(() => values) } } : {}),
+  }
+  apply(ctx, { codexCliPath: { get: () => values.codexCliPath } })
+  const rpc = registered.rpc.find(item => item.channel === '/packycode-api').handler
+  const status = (await rpc('codex-cli/status')).value
+  assert.equal(status.writable, true)
+  assert.equal(status.issue, 'missing-path')
+  assert.deepEqual(status.processes, { live: 0, opened: 0, continued: 0 })
+  const saved = await rpc('codex-cli/path', { path: file, apiHost: 'untrusted', gptFastMode: true })
+  assert.equal(saved.value?.version, '0.178.0')
+  assert.equal(saved.value?.path, file)
+  assert.deepEqual(writes, [{ codexCliPath: file }])
+  assert.equal((await rpc('codex-cli/path', { path: 'codex --help' })).ok, false)
+  assert.equal(writes.length, 1)
+  assert.equal((await rpc('codex-cli/status')).value.configuredPath, file)
+})
+
 test('registers one route and one directory entry, and defers the browser surface', async t => {
   // The CLI status below waits for npm's newest Claude Code release.
   const refused = stubClaudeLatest(t)
@@ -78,7 +111,7 @@ test('registers one route and one directory entry, and defers the browser surfac
   // DSH 0.2.1 lists a route's models only once its key resolves.
   await new PackyCodeKeyRing(ctx.credentials).add('sk-apply-listing-fixture', 'listing')
   const models = await registered.adapters[0].adapter.listModels('packycode')
-  assert.deepEqual(models.map(model => model.id), ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.3-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+  assert.deepEqual(models.map(model => model.id), ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.3-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
 
   assert.deepEqual(registered.directories[0], [{
     provider: 'packycode',

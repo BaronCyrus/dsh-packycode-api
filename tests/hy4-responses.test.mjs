@@ -213,7 +213,7 @@ test('Hy4 is told who made it after DSH\'s own instructions, which name only the
   assert.deepEqual(bodies[1].input.map(item => item.role), ['developer', 'user'])
   assert.equal(bodies[1].input[0].content, HY4_IDENTITY_NOTE)
   // The other models get DSH's instructions as written.
-  for (const id of ['deepseek-flash', 'grok-4.7', 'gpt-6.1-terra']) {
+  for (const id of ['deepseek-flash', 'grok-4.7', 'gpt-6.2-sol']) {
     const model = provider.getModels().find(entry => entry.id === id)
     await provider.streamSimple(model, { systemPrompt: DSH_SYSTEM, messages }, { apiKey: KEY, reasoning: 'high', sessionId: 'other-session', fetch }).result()
     assert.deepEqual(bodies.at(-1).input[0], { role: 'developer', content: DSH_SYSTEM }, id)
