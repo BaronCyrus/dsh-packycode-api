@@ -695,6 +695,7 @@ function mountPackyCode(ctx, config, profileFiber) {
       secrets: async () => (await Promise.all([ring.secrets(), imageRing.secrets()])).flat().map(entry => entry.key),
       ownPackageJsonUrl: new URL('../package.json', import.meta.url),
       codexEvents: codex.events,
+      codexUsage: codex.usage,
       network,
     }),
   })

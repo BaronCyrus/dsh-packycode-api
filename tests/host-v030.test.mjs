@@ -563,3 +563,63 @@ test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the ac
   assert.equal(await step(), 'series complete')
   assert.equal(codex.stats().opened, 2, 'only the original CLI and the isolated summarizer')
 })
+
+for (const calls of [19, 34]) test(`DSH ${runtimeVersion} Astra delivers the answer at step ${calls + 1} after cumulative inputs cross 1M`, async t => {
+  const { BlockAssembler, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')
+  const config = { provider: 'packycode', model: 'gpt-6.3-astra', reasoningEffort: 'high' }
+  const sessionId = 'long-tool-series'
+  let tool, starts = 0, writes = 0
+  const agent = { session: { id: sessionId }, ctx: { tools: { register(def) { tool = def; return () => {} } } } }
+  const bridge = plugin.createCodexBridge({ serviceFor: (_, name) => name === 'approval' ? { request: () => 'rejected' } : undefined })
+  bridge.attach(agent)
+  const codex = plugin.createCodexTransport({
+    access: request => bridge.access(agent, request),
+    binary: () => 'fixture',
+    open: async () => ({
+      close() {},
+      async prompt(blocks, turn) {
+        starts++
+        const sample = n => ({
+          inputTokens: n * 60_000, cachedInputTokens: n * 50_000,
+          outputTokens: n * 300, reasoningOutputTokens: n * 200, totalTokens: n * 60_300,
+        })
+        // Buffer the entire native turn before the host consumes its receipts.
+        for (let n = 1; n <= calls + 1; n++) {
+          turn.notify('thread/tokenUsage/updated', { tokenUsage: { total: sample(n), last: sample(1) } })
+          if (n > calls) break
+          if (n === calls) writes++
+          const item = n === calls
+            ? { type: 'fileChange', id: 'file', status: 'completed', changes: [{ path: 'report.md', kind: { type: 'add' }, diff: 'ok' }] }
+            : { type: 'commandExecution', id: 'read-' + n, command: 'read sample', exitCode: 0, status: 'completed' }
+          turn.notify('item/completed', { item })
+        }
+        turn.notify('item/completed', { item: { type: 'agentMessage', id: 'final', text: '[Report](report.md)' } })
+      },
+    }),
+  })
+  t.after(async () => { bridge.close(); await codex.close() })
+  const { llm } = await route(t, { codex, resolveWorkingDirectory: () => process.cwd() })
+  const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Generate report' }] })]
+  let total = 0
+  for (let n = 1; n <= calls + 1; n++) {
+    const prepared = await llm.prepareCall(config)
+    const builder = new BlockAssembler()
+    for await (const chunk of prepared.stream({ ...prepared.config, sessionId, messages, tools: [tool] })) builder.push(chunk)
+    assert.equal(builder.finish.kind, n <= calls ? 'tool-calls' : 'stop', builder.finish.failure?.message)
+    assert.deepEqual(builder.usage, { inputTokens: 10_000, cacheReadTokens: 50_000, outputTokens: 300, totalTokens: 60_300 })
+    total += builder.usage.totalTokens
+    if (n > calls) {
+      assert.equal(builder.blocks().find(b => b.type === 'text').text, '[Report](report.md)')
+      assert.ok(total > prepared.context.contextWindow)
+      break
+    }
+    messages.push(builder.message({ kind: 'model', ...config }))
+    const call = builder.blocks().find(b => b.type === 'tool-call')
+    const args = JSON.parse(call.arguments)
+    const shown = await tool.execute(args, { agent, callId: call.id })
+    messages.push(createToolResultMessage({ callId: call.id, content: tool.output.render(args, shown), isError: false }))
+  }
+  assert.equal(total, (calls + 1) * 60_300)
+  assert.equal(writes, 1)
+  assert.equal(starts, 1)
+})

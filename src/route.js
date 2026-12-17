@@ -91,9 +91,15 @@ export function withoutReviewTemperature(options) {
 }
 
 /** Preserve policy refusals and retryable upstream stream/server errors as distinct categories. */
-async function* classifyRouteFailures(stream, failureCodes) {
+async function* classifyRouteFailures(stream, failureCodes, delivery) {
   for await (const chunk of stream) {
     const failure = chunk.type === 'finish' && chunk.reason?.kind === 'error' ? chunk.reason.failure : undefined
+    // The adapter can reject an otherwise completed CLI answer at settlement.
+    // Only an actual host overflow may arm a one-shot, text-only redelivery.
+    if (chunk.type === 'finish' && delivery?.onOverflow) {
+      if (failure?.code === 'CONTEXT_WINDOW_EXCEEDED') delivery.onOverflow()
+      delete delivery.onOverflow
+    }
     if (!failure) {
       yield chunk
       continue
@@ -293,6 +299,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
   const inContext = (options, send, limit) => {
     const gemini = isAntigravityModel(options.model) ? ANTIGRAVITY_MODELS[options.model] : undefined
     const gpt = codex && isGptResponsesModel(options.model)
+    const delivery = gpt && !options.purpose ? {} : undefined
     const clarified = clarifyWorkingDirectory(withoutReviewTemperature(options), resolveWorkingDirectory)
     const cwd = workingDirectoryOf(resolveWorkingDirectory, options.sessionId)
     const checkpoint = isClaudeModel(options.model) && Array.isArray(options.messages)
@@ -311,6 +318,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       ...(options.purpose === undefined && limit !== undefined ? { gptContextLimit: limit } : {}),
       ...(gemini ? { messages: options.messages, reviewTool: Array.isArray(options.tools) && options.tools.some(tool => tool?.name === GEMINI_REVIEW_TOOL) } : {}),
       ...(gpt ? {
+        codexDelivery: delivery,
         messages: options.messages, reasoningEffort: options.reasoningEffort,
         hasTools: Array.isArray(options.tools) && options.tools.length > 0,
         codexTool: options.tools?.some(tool => tool.name === CODEX_TOOL),
@@ -328,7 +336,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     const routed = gemini && options.purpose !== 'session-title' && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
       ? { ...clarified, reasoningEffort: gemini.defaultEffort }
       : context.codexTool ? { ...clarified, tools: clarified.tools.filter(tool => tool.name !== CODEX_TOOL) } : clarified
-    return classifyRouteFailures(withRequestContext(context, send(routed)), failureCodes)
+    return classifyRouteFailures(withRequestContext(context, send(routed)), failureCodes, delivery)
   }
 
   // DSH resolves the current window before each step to decide whether to

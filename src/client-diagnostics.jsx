@@ -27,6 +27,17 @@ const ORIGINS = {
   'cross-model': 'codexMixedThread', checkpoint: 'codexSummaryThread', 'multiple-inputs': 'codexMultipleInputs',
 }
 
+function CodexWindow({ usage, t }) {
+  if (!usage?.cliContextWindow) return null
+  return <div className="pkc-callout">
+    <b>Codex CLI · {usage.model}</b>
+    <div className="pkc-meta">{[
+      ['codexConfiguredWindow', usage.contextWindow], ['codexEffectiveWindow', usage.cliContextWindow],
+      ['codexLastInput', usage.lastRequestInputTokens], ['codexThreadInput', usage.threadInputTokens],
+    ].filter(([, n]) => Number.isSafeInteger(n)).map(([label, n]) => t(label) + ' ' + n.toLocaleString('en-US')).join(' · ')}</div>
+  </div>
+}
+
 function CodexIncidents({ events, t }) {
   if (!events?.length) return null
   return <div className="pkc-callout">
@@ -80,7 +91,7 @@ export function DiagnosticsCard({ call, t }) {
     setError(undefined)
     setCopied(undefined)
     call('diagnostics/session', { sessionId: selected })
-      .then(value => { if (mounted.current) setReport({ text: JSON.stringify(value, null, 2), codex: value.codex }) })
+      .then(value => { if (mounted.current) setReport({ text: JSON.stringify(value, null, 2), codex: value.codex, usage: value.codexUsage }) })
       .catch(failure => { if (mounted.current) setError(messageOf(failure)) })
       .finally(() => { if (mounted.current) setBusy(false) })
   }
@@ -122,6 +133,7 @@ export function DiagnosticsCard({ call, t }) {
       </button>
     </div>}
     {report !== undefined && <>
+      <CodexWindow usage={report.usage} t={t} />
       <CodexIncidents events={report.codex} t={t} />
       <textarea ref={area} className="pkc-input pkc-mono pkc-diag-text" readOnly rows={14} value={report.text} aria-label={t('diagReport')} />
       <div className="pkc-form">

@@ -15,7 +15,7 @@
  * It prints no key material, only a masked tail. Run it from the repository
  * root after `pnpm run build`:
  *
- *   node scripts/live-check.mjs [--with-search] [--with-vision] [--with-gpt-fast] [--key-label LABEL] [--model MODEL]
+ *   node scripts/live-check.mjs [--with-search] [--with-vision] [--with-gpt-fast] [--key-label LABEL] [--model MODEL] [--gpt-window 272k|400k|1m]
  *
  * `--with-search` runs one web search per backend, spending more quota
  * than the default run.
@@ -23,6 +23,8 @@
  * per GPT model (or the selected `--model`) through the built route adapter.
  * `--model` limits the run to one catalog model, its balance/groups and optional
  * vision checks, skipping unrelated rotation/search/RPC checks.
+ * `--gpt-window` checks the selected GPT window at low effort with a short
+ * input. It reports the CLI window when available, without a long paid prompt.
  * `--with-vision` checks DeepSeek Flash (or the selected catalog model, which must
  * take images) with two color images through the host's attachment service;
  * the prompt hides the colors. Those turns run at the least effort the model
@@ -43,6 +45,7 @@ import {
   createAutoReviewController,
   createJevReviewer,
   GPT_FAST_SERVICE_TIER,
+  GPT_CONTEXT_WINDOWS,
   isGptResponsesModel,
   PACKYCODE_MODEL_IDS,
   PACKYCODE_MODELS,
@@ -100,12 +103,12 @@ const NO_GROUPS = Object.freeze({
 })
 
 /** The plugin's composition, around one ring. */
-async function routeWith(entries, { groupReader, resolveAttachments, getGptFastMode } = {}) {
+async function routeWith(entries, { groupReader, resolveAttachments, getGptFastMode, getGptContextWindow } = {}) {
   const ring = new PackyCodeKeyRing(fakeCredentials())
   for (const [key, label] of entries) await ring.add(key, label)
   const groups = groupReader ?? createGroupReader({ listKeys: () => ring.secrets(), getHosts: () => HOSTS })
   const keys = createKeyChooser({ ring, groups, logger })
-  const adapter = createRouteAdapter({ ring, keys, antigravity, codex, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode })
+  const adapter = createRouteAdapter({ ring, keys, antigravity, codex, fallbackSessionId: SESSION_ID, resolveAttachments, getGptFastMode, getGptContextWindow })
   return { ring, groups, keys, adapter }
 }
 
@@ -146,6 +149,11 @@ async function main() {
   const modelIndex = process.argv.indexOf('--model')
   const selectedModel = modelIndex < 0 ? undefined : process.argv[modelIndex + 1]
   if (modelIndex >= 0 && !CHECK_MODELS.includes(selectedModel)) throw new Error('--model needs a catalog model id')
+  const windowIndex = process.argv.indexOf('--gpt-window')
+  const windowId = windowIndex < 0 ? undefined : process.argv[windowIndex + 1]
+  if (windowIndex >= 0 && (!isGptResponsesModel(selectedModel) || !GPT_CONTEXT_WINDOWS.includes(windowId))) {
+    throw new Error('--gpt-window needs a selected GPT model and one of 272k, 400k, 1m')
+  }
   if (process.argv.includes('--with-vision') && selectedModel !== undefined
     && !PACKYCODE_MODELS.find(model => model.id === selectedModel).input.includes('image')) {
     throw new Error(`--with-vision needs a model that takes images; ${selectedModel} takes text only`)
@@ -161,6 +169,7 @@ async function main() {
   const route = await routeWith([[key, 'live-check']], {
     resolveAttachments: () => visionFixture?.attachments,
     getGptFastMode: () => gptFastMode,
+    getGptContextWindow: () => windowId,
   })
   const checkGptFast = async models => {
     gptFastMode = true
@@ -208,8 +217,14 @@ async function main() {
   console.log('3) one answer per model, through the registered route')
   for (const id of selectedModel === undefined ? CHECK_MODELS : [selectedModel]) {
     const scenario = id.startsWith('claude-') ? createBusinessScenario('text') : undefined
-    const result = await turn(route.adapter, id, scenario?.prompt)
+    const result = await turn(route.adapter, id, scenario?.prompt, windowId ? { reasoningEffort: 'low' } : undefined)
     console.log(`   ${id.padEnd(16)} ${mask(describe(result))}`)
+    if (windowId) {
+      const usage = codex.usage(SESSION_ID)
+      const configured = (await route.adapter.resolveModel(PROVIDER, id)).context.contextWindow
+      console.log(`   GPT window ${windowId} DSH=${configured} CLI=${usage?.cliContextWindow ?? 'unreported'}`)
+      if (usage && (configured !== usage.contextWindow || (configured > 272_000 && usage.cliContextWindow <= 272_000))) process.exitCode = 1
+    }
     const valid = scenario === undefined || matchesBusinessAnswer(scenario, result.answer)
     if (!valid) console.log(`   business validation failed: ${mask(JSON.stringify({ scenario: scenario.id, answer: result.answer, finish: result.finish })).slice(0, 800)}`)
     if (result.finish?.kind !== 'stop' || !valid) process.exitCode = 1

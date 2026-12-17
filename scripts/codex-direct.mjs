@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codexConfiguration, codexEnvironment, codexFailureFacts } from '../src/codex-app-server.js'
+import { writeCodexCatalog } from '../src/codex-catalog.js'
 
 export async function directCodex({ binary, key, model, contextWindow, cwd, code, report,
   effort = 'low', sandbox = 'read-only', ephemeral = false, observeItem, timeoutMs = 120_000 }) {
@@ -15,6 +16,7 @@ export async function directCodex({ binary, key, model, contextWindow, cwd, code
   const env = codexEnvironment(home, binary, key)
   let thread
   try {
+    await writeCodexCatalog({ binary, model, contextWindow, tools: true }, home)
     const config = `model_reasoning_effort = "${effort}"\nservice_tier = "default"\nsandbox_mode = "${sandbox}"\napproval_policy = "on-request"\n`
       + codexConfiguration({ model, contextWindow, tools: true }, cwd, env)
     await writeFile(join(home, 'config.toml'), config, { mode: 0o600 })

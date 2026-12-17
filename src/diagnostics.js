@@ -53,6 +53,19 @@ function failureOf(reason, secrets) {
   return failure === undefined ? {} : { code: word(failure.code), message: safeMessage(failure.message, secrets) }
 }
 
+/** Use the final usage sample, including on attempts rejected at settlement. */
+function stepUsage(data, chunks) {
+  const usage = data.usage ?? chunks.findLast(chunk => chunk.type === 'usage')?.usage ?? {}
+  const input = finite(usage.inputTokens)
+  const cacheRead = finite(usage.cacheReadTokens)
+  const cacheWrite = finite(usage.cacheWriteTokens)
+  return {
+    input, cacheRead, cacheWrite, output: finite(usage.outputTokens),
+    context: input === undefined && cacheRead === undefined && cacheWrite === undefined
+      ? undefined : (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0),
+  }
+}
+
 /**
  * Summarize one session's events.
  * @param events - the session's events in log order.
@@ -86,23 +99,22 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
       }))
     } else if (type === 'assistant/message') {
       const chunks = chunksOf(data.stream)
-      const usage = data.usage ?? chunks.find(chunk => chunk.type === 'usage')?.usage ?? {}
-      const input = finite(usage.inputTokens)
-      const cacheRead = finite(usage.cacheReadTokens)
       steps.push(compact({
         turn: finite(data.turn),
         step: finite(data.step),
         time: iso(event.time),
         finish: word(chunks.find(chunk => chunk.type === 'finish')?.reason?.kind) ?? 'none',
-        input,
-        cacheRead,
-        cacheWrite: finite(usage.cacheWriteTokens),
-        output: finite(usage.outputTokens),
-        context: input === undefined && cacheRead === undefined ? undefined : (input ?? 0) + (cacheRead ?? 0),
+        ...stepUsage(data, chunks),
       }))
     } else if (type === 'assistant/attempt') {
-      const reason = chunksOf(data.stream).find(chunk => chunk.type === 'finish')?.reason
-      attempts.push(compact({ turn: finite(data.turn), step: finite(data.step), time: iso(event.time), finish: word(reason?.kind), ...failureOf(reason, secrets) }))
+      const chunks = chunksOf(data.stream)
+      const finish = chunks.findLast(chunk => chunk.type === 'finish')
+      const stop = finish?.replayState?.response?.stopReason
+      attempts.push(compact({
+        turn: finite(data.turn), step: finite(data.step), time: iso(event.time), finish: word(finish?.reason?.kind),
+        recordedStopReason: ['stop', 'length', 'toolUse', 'aborted', 'error'].includes(stop) ? stop : undefined,
+        ...stepUsage(data, chunks), ...failureOf(finish?.reason, secrets),
+      }))
     } else if (type === 'llm/retry') {
       retries.push(compact({
         turn: finite(data.turn),
@@ -136,7 +148,7 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
  *   reader, the stored secrets to redact, this package's manifest URL, and
  *   the network log.
  */
-export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secrets = async () => [], ownPackageJsonUrl, network, codexEvents }) {
+export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secrets = async () => [], ownPackageJsonUrl, network, codexEvents, codexUsage }) {
   const query = () => {
     const service = sessionQuery?.()
     if (typeof service?.listSessions !== 'function') throw new Error('PackyCode diagnostics need DSH session history, which this runtime does not provide')
@@ -211,6 +223,7 @@ export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secr
       const record = (await query().listSessions(signal)).find(item => item?.header?.id === sessionId)
       const secretList = await secrets()
       const codex = record && codexEvents?.(sessionId)
+      const usage = record && codexUsage?.(sessionId)
       return {
         format: DIAGNOSTICS_FORMAT,
         generatedAt: new Date().toISOString(),
@@ -224,6 +237,7 @@ export function createDiagnostics({ sessionQuery, readEvents, ring, groups, secr
         keys: await keys(),
         ...summarizeSessionEvents(events, { secrets: secretList }),
         ...(codex?.length ? { codex } : {}),
+        ...(usage ? { codexUsage: usage } : {}),
         network: await networkOf(secretList),
       }
     },

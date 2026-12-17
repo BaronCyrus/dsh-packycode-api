@@ -5,6 +5,46 @@ import { CODEX_TOOL } from './codex-agent.js'
 
 const ACTIONS = new Set(['commandExecution', 'fileChange', 'webSearch', 'imageView', 'mcpToolCall'])
 
+const count = n => Number.isSafeInteger(n) && n >= 0
+
+/** Codex includes cache hits in inputTokens, and reasoning in outputTokens. */
+function usageSample(raw) {
+  if (!count(raw?.inputTokens) || !count(raw.outputTokens)) return
+  const cacheRead = raw.cachedInputTokens ?? 0
+  const cacheWrite = raw.cacheWriteInputTokens ?? 0
+  if (!count(cacheRead) || !count(cacheWrite) || cacheRead + cacheWrite > raw.inputTokens) return
+  const totalTokens = raw.inputTokens + raw.outputTokens
+  if (!count(totalTokens)) return
+  return { input: raw.inputTokens - cacheRead - cacheWrite, output: raw.outputTokens, cacheRead, cacheWrite, totalTokens }
+}
+
+/**
+ * One thread can span many native turns, and one turn can span many model
+ * requests. pi-ai interprets input + cacheRead as ONE context window on stop.
+ * Keep the running counter separate for diagnostics and older total-only
+ * events. Missing or invalid totals break the baseline until the next sample.
+ */
+export function createCodexUsageMeter(observe) {
+  let previous = null
+  return (report, afterTools) => {
+    const total = usageSample(report?.total)
+    const before = previous
+    previous = total
+    let last = usageSample(report?.last)
+    // After tools, a total-only update can cover several calls. In that
+    // case the context size is unknown. Never charge it all to the reply.
+    if (report?.last == null && total && !afterTools) {
+      if (before === null) last = total
+      else if (before && Object.keys(total).every(field => total[field] >= before[field])) {
+        last = Object.fromEntries(Object.keys(total).map(field => [field, total[field] - before[field]]))
+      }
+    }
+    const effective = report?.modelContextWindow
+    if (last || total) observe?.(last, total, count(effective) && effective > 0 ? effective : undefined)
+    return last
+  }
+}
+
 /** Project one DSH step. A tool receipt contains no executable callback or credentials. */
 export function codexOutput(stream, model, apiKey) {
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
@@ -44,15 +84,8 @@ export function codexOutput(stream, model, apiKey) {
       }
       append(redactor.write(text))
     },
-    usage(total, previous) {
-      if (!total) return
-      const count = name => Math.max(0, (total[name] ?? 0) - (previous?.[name] ?? 0))
-      const cacheRead = count('cachedInputTokens')
-      const cacheWrite = count('cacheWriteInputTokens')
-      message.usage = {
-        input: Math.max(0, count('inputTokens') - cacheRead - cacheWrite), output: count('outputTokens'),
-        cacheRead, cacheWrite, totalTokens: count('totalTokens'), cost,
-      }
+    usage(sample) {
+      message.usage = { ...sample, cost }
     },
     call({ id, args, name = CODEX_TOOL }) {
       flush()
@@ -75,7 +108,8 @@ export function codexOutput(stream, model, apiKey) {
     },
     done(hadReceipt = false) {
       flush(false)
-      if (!message.content.some(b => b.type === 'text' && b.text.trim())) {
+      const answer = message.content.filter(b => b.type === 'text').map(b => b.text).join('')
+      if (!answer.trim()) {
         if (!hadReceipt) throw new Error('Codex CLI completed without a final answer.')
         // A successful native turn can end directly after its last tool.
         // DSH needs a nonempty final step. Never report a failed turn as done.
@@ -83,6 +117,7 @@ export function codexOutput(stream, model, apiKey) {
         flush(false)
       }
       finish('stop')
+      return answer
     },
     error(error, aborted) {
       flush()
@@ -95,12 +130,12 @@ export function codexOutput(stream, model, apiKey) {
 }
 
 /** Only receive events for the already verified thread and turn. Never stream private reasoning. */
-export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose }) {
+export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose, meter }) {
   const items = new Map()
   const streamed = new Set()
   const clean = text => redactSecrets(text, [apiKey])
   const queue = []
-  let bytes = 0, wake, ranTool = false, completedAction = false, plan, usage
+  let bytes = 0, wake, ranTool = false, completedAction = false, plan
   const notify = () => { wake?.(); wake = undefined }
   signal.addEventListener('abort', notify, { once: true })
   function emit(event) {
@@ -112,7 +147,13 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
   }
   function onEvent(method, params) {
     const { item, itemId, delta } = params
-    if (method === 'thread/tokenUsage/updated') usage = params.tokenUsage?.total
+    if (method === 'thread/tokenUsage/updated') {
+      // Preserve event order even when several receipts and the final
+      // answer are already buffered before DSH asks for its next step.
+      const sample = meter(params.tokenUsage, ranTool)
+      if (sample) emit({ type: 'usage', sample })
+      return
+    }
     if (method === 'item/started') {
       if (ACTIONS.has(item.type)) {
         ranTool = true
@@ -163,11 +204,15 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
         if (!event && access.hasSteering?.()) return { steering: true }
         if (!event) { await new Promise(resolve => { wake = resolve }); continue }
         bytes -= event.text?.length ?? 0
+        if (event.type === 'usage') {
+          output.usage(event.sample)
+          continue
+        }
         if (event.type === 'receipt') return { ticket: access.receipt(event.args, event.text, event.meta) }
         if (event.type === 'error') throw event.error
         if (event.type === 'done') {
           signal.removeEventListener('abort', notify)
-          return { usage, plan }
+          return { plan }
         }
         output.delta(event.type, event.text)
       }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.4
+
+- Fixed 400K and 1M GPT chat windows being capped at 272K by Codex CLI when the gateway returns model IDs without context metadata. The plugin builds a private Responses catalog using the selected CLI's bundled instructions and the API window for Sol and Astra. The model menu keeps all three choices. A new choice applies after an active tool sequence finishes.
+- Session diagnostics now show the configured DSH window, the effective window reported by Codex, the latest request input and cumulative thread input. Use `node scripts/codex-steer-check.mjs gpt-6.2-sol --window=400k --with-compaction` to verify the window offline with the installed CLI.
+- Fixed long Codex tool runs failing at the final reply. The plugin now reports the latest native model request's input and cache usage for context checks, keeping cumulative thread counters separate.
+- After DSH rejects a completed reply for context overflow and compacts the session, the same tool receipt can recover its text once without running the tools again. Failed and cancelled native turns remain ineligible.
+- Diagnostics include the latest foreground Codex request and thread counters separately, along with available failed-attempt usage and the original stop reason.
+
 ## 1.8.3
 
 - Fixed a Codex step expiring when DSH compacted its initiating message while the native turn was still waiting for a tool receipt. The live turn continues with the matching receipt and newly admitted input. The idle timer now applies between native turns.

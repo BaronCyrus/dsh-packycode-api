@@ -67,13 +67,13 @@ test('long sessions keep only the newest records of each kind', () => {
 })
 
 /** The service over a fake session query, ring and group reader. */
-function service({ sessions = [], withQuery = true, codexEvents } = {}) {
+function service({ sessions = [], withQuery = true, codexEvents, codexUsage } = {}) {
   const reads = []
   const query = { listSessions: async () => sessions }
   return {
     reads,
     diagnostics: createDiagnostics({
-      codexEvents,
+      codexEvents, codexUsage,
       sessionQuery: () => (withQuery ? query : undefined),
       readEvents: async (sessionId, signal) => { reads.push({ sessionId, signal }); return events },
       ring: { list: async () => ({ keys: [{ id: 'k1', label: 'Alice personal key', active: true }, { id: 'k2', label: 'Spare', active: false, disabled: true }] }) },
@@ -98,6 +98,31 @@ test('Codex refusal records are projected only for a selected known session', as
   assert.equal((await diagnostics.read({ sessionId: 'chat-b' })).codex, undefined)
   assert.equal((await diagnostics.read({ sessionId: 'unknown' })).codex, undefined)
   assert.deepEqual(seen, ['chat-a', 'chat-b'])
+})
+
+test('diagnostics keep failed-step usage and stop separate from the thread counter without exposing the reply', async () => {
+  const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'pi-ai detected context overflow' }
+  const { failedAttempts } = summarizeSessionEvents([{
+    type: 'assistant/attempt', time: 1,
+    data: { turn: 11, step: 20, stream: [
+      chunk({ type: 'text-delta', text: PROMPT }),
+      chunk({ type: 'usage', usage: { inputTokens: 10_000, cacheReadTokens: 50_000, outputTokens: 300 } }),
+      chunk({ type: 'finish', reason: { kind: 'error', failure },
+        replayState: { response: { stopReason: 'stop', responseId: KEY }, blocks: [{ text: PROMPT }] } }),
+    ] },
+  }])
+  assert.equal(failedAttempts[0].recordedStopReason, 'stop')
+  assert.equal(failedAttempts[0].context, 60_000)
+  assert.equal(failedAttempts[0].code, failure.code)
+  assert.ok(!JSON.stringify(failedAttempts).includes(KEY))
+  assert.ok(!JSON.stringify(failedAttempts).includes(PROMPT))
+  const sample = { lastRequestInputTokens: 60_000, threadInputTokens: 1_260_000 }
+  const { diagnostics } = service({
+    sessions: [{ header: { id: 'chat-a' } }],
+    codexUsage: () => sample,
+  })
+  assert.deepEqual((await diagnostics.read({ sessionId: 'chat-a' })).codexUsage, sample)
+  assert.equal((await diagnostics.read({ sessionId: 'unknown' })).codexUsage, undefined)
 })
 
 test('the picker lists recent top-level sessions without their paths', async () => {

@@ -8,7 +8,7 @@ import { readReviewSections } from './auto-review.js'
 import { planAnswer } from './claude-cli-transport.js'
 import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
 import { locateCodex, openCodexSession } from './codex-app-server.js'
-import { codexOutput, startCodexTurn } from './codex-turn.js'
+import { codexOutput, createCodexUsageMeter, startCodexTurn } from './codex-turn.js'
 import { PROVIDER } from './constants.js'
 import { currentRequest } from './request-context.js'
 
@@ -81,6 +81,24 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
   let opened = 0, continued = 0
   // Keep only a bounded host-local projection. Each public report is scoped to its session.
   const incidents = []
+  const latestUsage = new Map()
+  function usageMeter(id, model) {
+    if (!id) return createCodexUsageMeter()
+    return createCodexUsageMeter((last, total, cliContextWindow) => {
+      // Only foreground samples, never titles or compaction. Do not store
+      // whole CLI events, tool content, transcript text or native ids.
+      latestUsage.delete(id)
+      latestUsage.set(id, {
+        time: new Date().toISOString(), model: model.id, contextWindow: model.contextWindow,
+        ...(cliContextWindow ? { cliContextWindow } : {}),
+        ...(last ? { lastRequestInputTokens: last.input + last.cacheRead + last.cacheWrite,
+          lastRequestCachedInputTokens: last.cacheRead, lastRequestOutputTokens: last.output } : {}),
+        ...(total ? { threadInputTokens: total.input + total.cacheRead + total.cacheWrite,
+          threadCachedInputTokens: total.cacheRead, threadOutputTokens: total.output } : {}),
+      })
+      if (latestUsage.size > 128) latestUsage.delete(latestUsage.keys().next().value)
+    })
+  }
   function record(entry, facts, retry) {
     if (!entry.session || (!facts.policy && facts.status !== 403 && !retry && !entry.turn?.ranTool)) return
     const turn = entry.turn
@@ -143,10 +161,28 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     if (user && stoppedAt === user) throw new Error(INTERRUPTED)
     const owner = JSON.stringify([createHash('sha256').update(apiKey).digest('hex'), model.id, tools ? request.cwd : undefined])
     const identity = JSON.stringify([
-      owner, model.contextWindow, tools, sandbox, policy.plan, policy.preset, policy.policy,
+      owner, tools, sandbox, policy.plan, policy.preset, policy.policy,
     ])
     let entry = id ? sessions.get(id) : undefined
     if (entry?.busy) throw new Error('This Codex session is already busy.')
+    // DSH retries the rejected final step after replacing its history prefix.
+    // The native turn has already ended, so there is no tool to run or resume.
+    if (entry?.undelivered) {
+      const saved = entry.undelivered
+      entry.undelivered = undefined
+      const checkpoint = request.messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
+      if (entry.identity === identity && entry.contextWindow === model.contextWindow && entry.revision === revision?.()
+        && result?.source?.kind === 'tool' && result.toolCallId === saved.ticket && result.id === saved.receipt
+        && checkpoint >= 0 && checkpoint < request.messages.lastIndexOf(result) && checkpointKey(history) !== saved.checkpoints
+        && (!user || user === saved.user)) {
+        options.signal?.throwIfAborted()
+        dispose(entry)
+        output.start()
+        output.delta('text', saved.text)
+        output.done()
+        return
+      }
+    }
     if (planResult) {
       const plan = plans.get(id)
       if (!plan || plan.owner !== owner || plan.user !== user || plan.id !== result.toolCallId || result.source?.kind !== 'tool') throw new Error(EXPIRED)
@@ -163,7 +199,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     }
     const continuation = !!entry?.turn
     const resume = entry && !continuation ? resumeIndex(history, entry.lastUser, entry.checkpoints) : -1
-    if (entry && (entry.identity !== identity || (!continuation && (entry.cli?.ended || resume < 0 || entry.revision !== revision?.())))) {
+    // A native turn can span several DSH calls. Apply a window change at
+    // the next user turn, never halfway through displaying its tool receipts.
+    if (entry && (entry.identity !== identity || (!continuation && (entry.cli?.ended || resume < 0
+      || entry.contextWindow !== model.contextWindow || entry.revision !== revision?.())))) {
       dispose(entry)
       entry = undefined
     }
@@ -176,6 +215,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         role: 'assistant', text: 'Previous run interrupted. Tools may already have changed the workspace. Verify their effects before continuing.',
       })
     }
+    const ticket = entry?.ticket
     const blocks = continuation ? additionalInput(entry, request.messages, history) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {
@@ -185,7 +225,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         dispose(idle)
       }
       entry = {
-        id, identity, controller: new AbortController(), session: request.sessionId, model: model.id,
+        id, identity, controller: new AbortController(), session: request.sessionId, model: model.id, contextWindow: model.contextWindow,
+        meter: usageMeter(id, model),
         purpose: request.purpose ?? 'chat',
         groups: (groupsFor?.(apiKey) ?? []).filter(group => group === 'codex' || group === 'codex-sale'),
       }
@@ -224,7 +265,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       output.start()
       const start = input => startCodexTurn({
         cli: entry.cli, blocks: input, access: policy, signal, apiKey,
-        effort: entry.effort, serviceTier: entry.serviceTier, dispose: cancel,
+        effort: entry.effort, serviceTier: entry.serviceTier, dispose: cancel, meter: entry.meter,
       })
       if (!continuation) {
         if (id) interrupted.delete(id)
@@ -265,7 +306,6 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         entry.late = undefined
         continued++
       }
-      output.usage(delivered.usage, entry.usage)
       if (delivered.plan && policy.plan && request.exitPlanTool) {
         const plan = delivered.plan.trim()
         const ticket = PLAN_PREFIX + randomUUID()
@@ -273,9 +313,12 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         output.call({ id: ticket, name: 'exit_plan_mode', args: { plan: plan.startsWith('#') ? plan : '# Plan\n\n' + plan } })
       } else {
         if (delivered.plan) output.delta('text', delivered.plan)
-        output.done(entry.hadReceipt)
+        const text = output.done(entry.hadReceipt)
+        if (request.codexDelivery && ticket && result?.id && result.toolCallId === ticket && text.trim() && text.length <= 4_194_304) {
+          const saved = { ticket, receipt: result.id, user, checkpoints: checkpointKey(history), text }
+          request.codexDelivery.onOverflow = () => { entry.undelivered = saved }
+        }
       }
-      entry.usage = delivered.usage ?? entry.usage
       entry.lastUser = user
       entry.hadReceipt = false
       entry.pendingUser = entry.ticket = entry.turn = undefined
@@ -305,7 +348,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       entry.busy = false
       // An outstanding receipt is active work, even while a slow host
       // compaction runs. endTurn/closeSession still cancel unfinished work.
-      if (!id || signal.aborted || (!user && !entry.turn)) dispose(entry)
+      if (!id || signal.aborted || (!user && !entry.turn && !ticket)) dispose(entry)
       else if (!entry.turn) {
         entry.timer = setTimeout(cancel, 5 * 60_000)
         entry.timer.unref()
@@ -317,6 +360,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     wakeForSteering(id) { sessions.get(String(id))?.turn?.wakeForSteering() },
     stats: () => ({ live: live.size, opened, continued }),
     events: sessionId => incidents.filter(item => item.session === sessionId).slice(-10).map(item => structuredClone(item.event)),
+    usage: sessionId => structuredClone(latestUsage.get(sessionId)),
     stream(model, context, options) {
       const stream = createAssistantMessageEventStream()
       const output = codexOutput(stream, model, options?.apiKey)
@@ -326,7 +370,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     endTurn(id) {
       plans.delete(String(id))
       const entry = sessions.get(String(id))
-      if (entry?.turn || entry?.busy) return dispose(entry)
+      if (entry) entry.undelivered = undefined
+      if (entry && (entry.turn || entry.busy || !entry.lastUser)) return dispose(entry)
     },
     closeSession(id, forget = false) {
       const session = String(id)
@@ -343,6 +388,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       interrupted.clear()
       plans.clear()
       incidents.length = 0
+      latestUsage.clear()
       await Promise.all([...cleanups])
     },
   }

@@ -12,6 +12,11 @@ const fs = require('node:fs')
 const path = require('node:path')
 const args = process.argv.slice(2)
 const home = process.env.CODEX_HOME
+if (args.join(' ') === 'debug models --bundled') {
+  if (process.env.DSH_CODEX_PROVIDER_TOKEN) process.exit(3)
+  console.log(JSON.stringify({ models: [{ slug: 'gpt-6.2-sol', base_instructions: 'fixture' }] }))
+  process.exit(0)
+}
 const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
 const prompt = fs.readFileSync(0, 'utf8')
 const event = message => console.log(JSON.stringify(message))

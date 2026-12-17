@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Real Codex app-server + DSH adapter against a local scripted Responses server.
  * No stored key, host profile or external model calls. Run after building.
- * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction]
+ * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction] [--window=400k]
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -21,9 +21,16 @@ import {
 import { createCodexCliManager } from '../src/codex-install.js'
 
 const withCompaction = process.argv.includes('--with-compaction')
-const model = process.argv.slice(2).find(arg => arg !== '--with-compaction') ?? 'gpt-6.3-astra'
+const model = process.argv.slice(2).find(arg => !arg.startsWith('--')) ?? 'gpt-6.3-astra'
 assert.ok(isGptResponsesModel(model))
+const windowId = process.argv.find(arg => arg.startsWith('--window='))?.slice(9) ?? '1m'
+const windowTokens = { '272k': 272_000, '400k': 400_000, '1m': 1_050_000 }[windowId]
+assert.ok(Number.isInteger(windowTokens), 'Choose --window=272k, --window=400k or --window=1m')
 const count = 10
+// The response chain crosses the 1M window in aggregate. Every individual
+// request, including its cached prefix, fits comfortably in that window.
+const inputTokens = 96_000
+const cachedTokens = 80_000
 const original = randomUUID()
 const queued = randomUUID()
 const markers = Array.from({ length: count }, () => randomUUID())
@@ -84,7 +91,8 @@ const server = createServer(async (req, res) => {
       { item_id: item.id, output_index: 0, content_index: 0, delta: isCall ? item.arguments : item.content[0].text })
     emit('response.output_item.done', { output_index: 0, item })
     emit('response.completed', { response: { id: 'r' + index, status: 'completed', output: [item],
-      usage: { input_tokens: 8, output_tokens: 2, total_tokens: 10 } } })
+      usage: { input_tokens: inputTokens, input_tokens_details: { cached_tokens: cachedTokens },
+        output_tokens: 2, total_tokens: inputTokens + 2 } } })
     res.end()
   } catch (error) {
     failure = error
@@ -136,8 +144,9 @@ try {
   const ring = new PackyCodeKeyRing({ readRecord: async () => record, modifyRecord: async (_, fn) => { record = await fn(record) } })
   await ring.add(key, 'local')
   const keys = { active: () => ring.activeKey(), idOf: () => 'local', forRequest: () => key, groupsOf: () => ['codex'], onKeyFailure() {} }
-  const adapter = createRouteAdapter({ ring, keys, codex, resolveWorkingDirectory: () => cwd })
+  const adapter = createRouteAdapter({ ring, keys, codex, resolveWorkingDirectory: () => cwd, getGptContextWindow: () => windowId })
   const prepared = await adapter.prepareCall('packycode', model)
+  assert.equal(prepared.model.context.contextWindow, windowTokens)
   const messages = []
   const signal = AbortSignal.timeout(60_000)
   bridge.attach(agent)
@@ -161,6 +170,9 @@ try {
       const call = builder.blocks().find(b => b.type === 'tool-call')
       if (!call) {
         if (inbox.nextStep.length) continue
+        assert.equal(builder.usage.inputTokens, inputTokens - cachedTokens)
+        assert.equal(builder.usage.cacheReadTokens, cachedTokens)
+        assert.equal(builder.usage.totalTokens, inputTokens + 2)
         return builder.blocks().filter(b => b.type === 'text').map(b => b.text).join('')
       }
       assert.equal(call.name, CODEX_TOOL)
@@ -184,6 +196,12 @@ try {
   assert.equal(await run(user(original), true), 'series finished')
   assert.equal(inbox.nextTurn.length, 1)
   assert.equal(codex.stats().opened, 1)
+  const usage = codex.usage(sessionId)
+  assert.equal(usage.contextWindow, windowTokens)
+  assert.equal(usage.cliContextWindow, Math.floor(windowTokens * 0.95))
+  assert.equal(usage.lastRequestInputTokens, inputTokens)
+  assert.equal(usage.threadInputTokens, inputTokens * (count + 2))
+  assert.ok(usage.threadInputTokens > usage.contextWindow)
   assert.equal(await run(inbox.nextTurn.shift(), false), 'queued response')
   assert.equal(requests, count + 3)
   assert.equal(questions, 1)
@@ -201,7 +219,9 @@ try {
     assert.equal(data.results, restored ? 0 : completed)
     assert.deepEqual(data.notes, markers.map((_, n) => Number(n < completed)), 'Steering history at request ' + (index + 1))
   }
-  console.log(JSON.stringify({ model, version: (await manager.binary()).version, requests, questions, receipts, starts, steers, withCompaction, verified: true }))
+  console.log(JSON.stringify({ model, version: (await manager.binary()).version, requests, questions, receipts, starts, steers,
+    withCompaction, windowId, cliContextWindow: usage.cliContextWindow,
+    lastRequestInputTokens: usage.lastRequestInputTokens, threadInputTokens: usage.threadInputTokens, verified: true }))
 } catch (error) {
   console.error(JSON.stringify({ requests, questions, receipts, starts, steers, inserted, seen }))
   throw error

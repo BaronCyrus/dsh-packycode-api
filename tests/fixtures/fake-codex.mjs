@@ -9,8 +9,23 @@ const reply = (id, result) => send({ id, result })
 const home = process.env.CODEX_HOME
 if (process.argv[2] === '--version') { console.log('codex-cli 0.178.0'); process.exit(0) }
 if (process.argv[2] === 'app-server' && process.argv[3] === '--help') { console.log('app-server --listen stdio://'); process.exit(0) }
+if (process.argv.slice(2).join(' ') === 'debug models --bundled') {
+  if (process.env.DSH_CODEX_PROVIDER_TOKEN || existsSync(join(home, 'config.toml'))) process.exit(3)
+  send({ models: ['gpt-6.2-sol', 'gpt-6.3-astra'].map(slug => ({
+    slug, context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95,
+    model_messages: { instructions_template: 'Official fixture instructions for ' + slug },
+    tool_mode: 'code_mode_only', use_responses_lite: true,
+  })) })
+  process.exit(0)
+}
 const config = readFileSync(join(home, 'config.toml'), 'utf8')
 const secret = process.env.DSH_CODEX_PROVIDER_TOKEN
+const contextWindow = Number(/^model_context_window = (\d+)/mu.exec(config)?.[1])
+const catalogFile = /^model_catalog_json = (.*)$/mu.exec(config)?.[1]
+const catalog = catalogFile && JSON.parse(readFileSync(JSON.parse(catalogFile), 'utf8')).models[0]
+if (contextWindow > 272000 && (!catalog || catalog.context_window !== contextWindow || catalog.max_context_window < contextWindow
+  || catalog.tool_mode !== 'direct' || catalog.model_messages?.instructions_template !== 'Official fixture instructions for ' + catalog.slug
+  || JSON.stringify(catalog).includes(secret))) throw Error('Invalid model catalog')
 const isolated = home === process.env.HOME && secret && !config.includes(secret)
   && !existsSync(join(home, 'auth.json')) && !process.argv.includes(secret)
   && !process.env.OPENAI_API_KEY && !process.env.PACKY_CODE_API_KEY
@@ -21,13 +36,13 @@ const isolated = home === process.env.HOME && secret && !config.includes(secret)
 const threadId = 'thread_' + process.pid
 let spec, turns = 0, turnId, text, notes = []
 const event = (method, data) => send({ method, params: { threadId, turnId, ...data } })
-function finish(answer, error) {
+function finish(answer, error, usage) {
   if (answer) {
     event('item/agentMessage/delta', { itemId: 'reply', delta: answer.slice(0, 5) })
     event('item/agentMessage/delta', { itemId: 'reply', delta: answer.slice(5) })
     event('item/completed', { item: { type: 'agentMessage', id: 'reply', text: answer } })
   }
-  event('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 10 * turns, cachedInputTokens: 3 * turns, outputTokens: 2 * turns, totalTokens: 12 * turns } } })
+  event('thread/tokenUsage/updated', { tokenUsage: usage ?? { total: { inputTokens: 10 * turns, cachedInputTokens: 3 * turns, outputTokens: 2 * turns, totalTokens: 12 * turns } } })
   event('turn/completed', { turn: { id: turnId, status: error ? 'failed' : 'completed', ...(error ? { error: { message: error } } : {}) } })
 }
 function command(status) {
@@ -87,7 +102,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     else if (text === 'plan-access') finish('', 'HTTP 403 usage_not_included ' + secret)
     else if (text === 'bare') finish('', 'HTTP 403 Forbidden ' + secret)
     else if (text.startsWith('Summarize the following conversation data')) finish('Previously inspected the project.')
-    else if (text === 'policy-after-commands') {
+    else if (text === 'oversize-final' || text === 'native-overflow') {
+      action(1)
+      const last = { inputTokens: 1_100_000, cachedInputTokens: 1_000_000, outputTokens: 30, totalTokens: 1_100_030 }
+      if (text === 'native-overflow') finish('', 'context_length_exceeded', { total: last, last })
+      else finish('Saved [result](result.txt) ' + secret, undefined, { total: last, last })
+    } else if (text === 'policy-after-commands') {
       action(1)
       event('item/completed', { item: { ...command('failed'), id: 'failed', exitCode: 1 } })
       action(3)
@@ -140,7 +160,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else finish(JSON.stringify({
       turns, input: params.input, keys: Object.keys(params), ephemeral: spec.ephemeral, model: spec.model, cwd: spec.cwd,
       effort: params.effort, tier: params.serviceTier, sandbox: spec.sandbox, noShell: config.includes('shell_tool = false'),
-      limited: config.includes('model_context_window = 272000'),
+      limited: config.includes('model_context_window = 272000'), contextWindow,
     }))
   }
 }

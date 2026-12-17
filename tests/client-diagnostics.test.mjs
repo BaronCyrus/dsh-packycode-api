@@ -18,7 +18,7 @@ const SESSIONS = [
 ]
 
 /** The built settings page against a channel that answers the diagnostics endpoints. */
-async function diagnosticsFixture(t, { clipboard = true, codex } = {}) {
+async function diagnosticsFixture(t, { clipboard = true, codex, codexUsage } = {}) {
   const calls = []
   const copied = []
   const answers = {
@@ -26,7 +26,7 @@ async function diagnosticsFixture(t, { clipboard = true, codex } = {}) {
     balance: () => ({ activeId: null, fetchedAt: 1, keys: [] }),
     groups: () => ({ keys: [], descriptions: {} }),
     'diagnostics/sessions': () => ({ sessions: SESSIONS }),
-    'diagnostics/session': payload => ({ format: 'packycode-diagnostics/1', session: { id: payload.sessionId }, totals: { steps: 3, maxTokenSteps: 1 }, codex }),
+    'diagnostics/session': payload => ({ format: 'packycode-diagnostics/1', session: { id: payload.sessionId }, totals: { steps: 3, maxTokenSteps: 1 }, codex, codexUsage }),
   }
   const rpc = { async call(channel, endpoint, payload) {
     assert.equal(channel, '/packycode-api')
@@ -97,6 +97,20 @@ test('without a clipboard API the report is selected for a manual copy', async t
   await page.click(zh.diagGenerate)
   await page.click(zh.diagCopy)
   assert.ok(text(page.card()).includes(zh.diagSelected))
+})
+
+test('the Codex window card distinguishes the configured budget, CLI capacity, last request and thread inputs', async t => {
+  const codexUsage = { model: 'gpt-6.2-sol', contextWindow: 1_050_000, cliContextWindow: 997_500,
+    lastRequestInputTokens: 96_000, threadInputTokens: 1_152_000 }
+  const page = await diagnosticsFixture(t, { codexUsage })
+  await page.click(zh.diagGenerate)
+  for (const label of ['DSH 设置窗口 1,050,000', 'CLI 回报窗口 997,500', '最近一次输入 96,000', '线程累计输入 1,152,000']) {
+    assert.ok(text(page.card()).includes(label))
+  }
+  await page.click(zh.diagCopy)
+  assert.deepEqual(JSON.parse(page.copied[0]).codexUsage, codexUsage)
+  await act(async () => page.select().props.onChange({ target: { value: 'session-old' } }))
+  assert.ok(!text(page.card()).includes('997,500'))
 })
 
 test('Codex diagnostics distinguish retries and final client refusals and clear on session change', async t => {

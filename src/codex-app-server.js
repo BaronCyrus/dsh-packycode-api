@@ -11,6 +11,7 @@ import { classifyClientPolicy, classifyGatewayFailure, classifyTestMessagePolicy
 import { pathKey } from './locate.js'
 import { redactSecrets } from './secret-redactor.js'
 import { CODEX_TOKEN_VARIABLE as TOKEN, codexEnvironment, codexExecutable } from './codex-binary.js'
+import { codexCatalogPath, writeCodexCatalog } from './codex-catalog.js'
 export { codexEnvironment, locateCodex } from './codex-binary.js'
 const BOX = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }
 const NO_ACTIVE_TURN = Symbol('no active turn')
@@ -19,11 +20,13 @@ const MISSING = '找不到官方 Codex CLI。请在设置 → PackyCode → Code
 /** The key lives only in the provider process. In particular it is absent from shell tools and config.toml. */
 export function codexConfiguration({ model, contextWindow, tools }, cwd, env) {
   const literal = JSON.stringify
+  const catalog = codexCatalogPath({ model, contextWindow }, env.CODEX_HOME)
   const shell = { HOME: env.HOME, PATH: env[pathKey(env)] ?? '' }
   if (process.platform === 'win32') Object.assign(shell, { USERPROFILE: env.HOME, SystemRoot: env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows' })
   return [
     'model_provider = "packycode"', 'model = ' + literal(model),
     'model_context_window = ' + contextWindow,
+    ...(catalog ? ['model_catalog_json = ' + literal(catalog)] : []),
     'cli_auth_credentials_store = "ephemeral"', 'check_for_update_on_startup = false',
     'web_search = "disabled"', 'disable_response_storage = true',
     '[model_providers.packycode]', 'name = "PackyCode"', 'wire_api = "responses"',
@@ -176,6 +179,7 @@ export async function openCodexSession(spec, launch = spawn) {
   try {
     const cwd = tools ? await realpath(spec.cwd) : join(home, 'work')
     if (!tools) await mkdir(cwd)
+    await writeCodexCatalog({ binary, model, contextWindow: spec.contextWindow, tools, signal }, home)
     const env = codexEnvironment(home, binary, apiKey)
     await writeFile(join(home, 'config.toml'), codexConfiguration(spec, cwd, env), { mode: 0o600 })
     signal.throwIfAborted()

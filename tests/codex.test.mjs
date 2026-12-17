@@ -60,7 +60,7 @@ async function setup(t, { locate = () => binary, launch } = {}) {
   }
   const keys = createKeyChooser({ ring, groups })
   const adapter = createRouteAdapter({
-    ring, keys, codex, resolveWorkingDirectory: () => state.cwd ?? cwd, getGptFastMode: () => state.fast, getGptContextWindow: () => '272k',
+    ring, keys, codex, resolveWorkingDirectory: () => state.cwd ?? cwd, getGptFastMode: () => state.fast, getGptContextWindow: () => state.window ?? '272k',
   })
   const http = []
   t.mock.method(globalThis, 'fetch', async () => { http.push(1); throw Error('HTTP forbidden') })
@@ -840,4 +840,66 @@ test('a compacted tool continuation is rejected after changing the sandbox', asy
   assert.match(rejected.finish.failure?.message ?? '', /expired/)
   assert.equal(codex.stats().live, 0)
   assert.equal(state.processCount, 1)
+})
+
+test('a host overflow after a completed native reply delivers only its redacted text once after compaction', async t => {
+  const { step, receipt, codex, state } = await setup(t)
+  const first = user('oversize-final')
+  const call = await step([first])
+  const pair = [call.message(), await receipt(call)]
+  const stop = await step([first, ...pair])
+  assert.equal(stop.finish.failure.code, 'CONTEXT_WINDOW_EXCEEDED')
+  const compacted = [checkpoint('compressed'), ...pair, user('host reminder', 'runtime-context')]
+  const recovered = await step(compacted)
+  assert.equal(recovered.finish.kind, 'stop', recovered.finish.failure?.message)
+  assert.equal(recovered.answer, 'Saved [result](result.txt) [redacted]')
+  assert.equal(recovered.call, undefined)
+  assert.equal(recovered.usage.totalTokens, 0)
+  assert.equal((await step(compacted)).finish.kind, 'error')
+  assert.equal(codex.stats().live, 0)
+  assert.equal(state.processCount, 1)
+})
+
+for (const changed of ['unchanged history', 'receipt', 'permissions', 'binary', 'turn end', 'native error']) {
+  test('a final answer cannot be redelivered after ' + changed, async t => {
+    const { step, receipt, codex, agent, state } = await setup(t)
+    const first = user(changed === 'native error' ? 'native-overflow' : 'oversize-final')
+    const call = await step([first])
+    const result = await receipt(call)
+    const messages = [first, call.message(), result]
+    const failed = await step(messages)
+    assert.equal(failed.finish.kind, 'error')
+    if (changed === 'turn end') await codex.endTurn(agent.session.id)
+    if (changed === 'binary') state.revision = 2
+    if (changed === 'permissions') state.mode = 'workspace-write'
+    if (changed !== 'unchanged history') messages[0] = checkpoint('new-checkpoint')
+    if (changed === 'receipt') messages[2] = { ...result, id: 'another-result' }
+    const next = await step(messages)
+    assert.equal(next.finish.kind, 'error')
+    assert.equal(next.answer, '')
+    assert.equal(next.call, undefined)
+    assert.equal(state.processCount, 1)
+  })
+}
+
+test('a GPT window change waits for the Codex receipts, then applies to the next task', async t => {
+  const { step, state, adapter, receipt, codex } = await setup(t)
+  const messages = [user('action')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action))
+  state.window = '400k'
+  const medium = await adapter.prepareCall('packycode', model)
+  assert.equal(medium.model.context.contextWindow, 400_000)
+  const end = await step(messages, {}, medium)
+  assert.equal(end.answer, 'command complete', end.finish.failure?.message)
+  assert.equal(codex.stats().opened, 1)
+  messages.push(end.message(), user('next'))
+  const next = await step(messages, {}, medium)
+  assert.equal(data(next).contextWindow, 400_000)
+  assert.equal(codex.stats().opened, 2)
+  state.window = '1m'
+  const large = await adapter.prepareCall('packycode', model)
+  const last = data(await step([...messages, next.message(), user('another')], {}, large))
+  assert.equal(last.contextWindow, 1_050_000)
+  assert.equal(codex.stats().opened, 3)
 })
