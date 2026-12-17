@@ -202,6 +202,57 @@ test(`DSH ${runtimeVersion} Sol handles a native receipt, permission decisions a
   assert.doesNotMatch(JSON.stringify(resumed.input), /Initial host context|Read-only planning now|Restore workspace-write/)
 })
 
+test(`DSH ${runtimeVersion} steers Astra High with the admitted attachment, excluding host context`, async t => {
+  const { BlockAssembler, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')
+  const model = 'gpt-6.3-astra'
+  const sessionId = 'astra-steering'
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-steering-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  let mirror
+  const agent = {
+    session: { id: sessionId }, inbox: { nextStep: [] },
+    ctx: { tools: { register(definition) { mirror = definition; return () => {} } } },
+  }
+  const bridge = plugin.createCodexBridge({ serviceFor: (_, service) => service === 'approval' ? { request: () => 'rejected' } : undefined })
+  bridge.attach(agent)
+  const codex = plugin.createCodexTransport({
+    access: request => bridge.access(agent, request),
+    binary: () => fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url)),
+  })
+  t.after(async () => { bridge.close(); await codex.close() })
+  const image = createVisionFixture('blue')
+  const { llm } = await route(t, { codex, attachments: image.attachments, resolveWorkingDirectory: () => cwd })
+  const user = (text, extra = [], kind = 'user') => createUserMessage({ source: { kind }, content: [{ type: 'text', text }, ...extra] })
+  const messages = [user('wait')]
+  const step = async onProgress => {
+    const prepared = await llm.prepareCall({ provider: 'packycode', model, reasoningEffort: 'high' })
+    const builder = new BlockAssembler()
+    for await (const chunk of prepared.stream({ ...prepared.config, sessionId, messages, tools: [mirror], signal: AbortSignal.timeout(5000) })) {
+      builder.push(chunk)
+      if (chunk.type === 'reasoning-delta') onProgress?.()
+    }
+    assert.notEqual(builder.finish.kind, 'error', builder.finish.failure?.message)
+    messages.push(builder.message({ kind: 'model', provider: 'packycode', model }))
+    return builder.blocks()
+  }
+  await step(() => {
+    if (!agent.inbox.nextStep.length) agent.inbox.nextStep.push(user('blue sample', [image.block]))
+    codex.wakeForSteering(sessionId)
+  })
+  messages.push(...agent.inbox.nextStep.splice(0), user('host metadata', [], 'runtime-context'))
+  const call = (await step()).find(b => b.type === 'tool-call')
+  const args = JSON.parse(call.arguments)
+  const shown = await mirror.execute(args, { agent, callId: call.id })
+  messages.push(createToolResultMessage({ callId: call.id, content: mirror.output.render(args, shown), isError: false }))
+  const final = JSON.parse((await step()).find(b => b.type === 'text').text)
+  assert.equal(final.turns, 1)
+  assert.equal(final.notes.length, 1)
+  assert.equal(final.notes[0].length, 2)
+  assert.equal(final.notes[0][0].text, 'blue sample')
+  assert.match(final.notes[0][1].url, /^data:image\//u)
+  assert.equal(codex.stats().opened, 1)
+})
+
 async function send(prepared, content = []) {
   const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Describe.' }, ...content] })]
   for await (const chunk of prepared.stream({ ...prepared.config, sessionId: 'host-test', messages })) {

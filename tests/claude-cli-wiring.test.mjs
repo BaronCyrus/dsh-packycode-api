@@ -276,7 +276,7 @@ test('the registered GPT route reuses its native thread through turn events and 
   apply(fx.ctx, {})
   await fx.seen.handler('keys/add', { key: CC_KEY, label: 'codex' })
   const messages = []
-  const step = async input => {
+  const step = async (input, onProgress) => {
     if (input) messages.push(createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } }))
     const model = fx.state.model
     const prepared = await fx.seen.adapter.prepareCall('packycode', model)
@@ -284,7 +284,10 @@ test('the registered GPT route reuses its native thread through turn events and 
     for await (const event of prepared.stream({
       provider: 'packycode', model, sessionId: fx.agent.id, reasoningEffort: 'low', messages,
       tools: [...TOOLS, ...fx.tools.values()], signal: AbortSignal.timeout(5000),
-    })) builder.push(event)
+    })) {
+      builder.push(event)
+      if (event.type === 'reasoning-delta') onProgress?.()
+    }
     assert.notEqual(builder.finish.kind, 'error', builder.finish.failure?.message)
     messages.push(builder.message({ kind: 'model', provider: 'packycode', model }))
     return builder.blocks()
@@ -308,6 +311,40 @@ test('the registered GPT route reuses its native thread through turn events and 
   const third = JSON.parse((await step('three')).find(b => b.type === 'text').text)
   assert.equal(third.turns, 3)
   assert.deepEqual(third.input, [{ type: 'text', text: 'three' }])
+  fx.turnEnd()
+  // A running step should wake for DSH's steer action, but never claim raw
+  // inbox content or messages waiting for their own turn.
+  const inbox = fx.agent.inbox = { nextTurn: [], nextStep: [] }
+  const enqueue = (target, text) => {
+    const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    inbox[target === 'next-step' ? 'nextStep' : 'nextTurn'].push(message)
+    fx.emit('session/event', fx.agent.session, {
+      type: 'agent/inbox/spliced', data: { target, inserted: [message], start: 0 },
+    })
+  }
+  fx.turnStart()
+  const partial = await step('wait', () => {
+    if (inbox.nextTurn.length) return
+    enqueue('next-turn', 'keep queued')
+    setImmediate(() => enqueue('next-step', 'pending'))
+  })
+  assert.ok(!partial.some(block => block.type === 'tool-call'))
+  const note = inbox.nextStep.shift()
+  messages.push({ ...note, content: [{ type: 'text', text: 'admitted' }] })
+  const resumed = (await step()).find(b => b.type === 'tool-call')
+  const definition = fx.tools.get(resumed.name)
+  const details = JSON.parse(resumed.arguments)
+  const shown = await definition.execute(details, { agent: fx.agent, callId: resumed.id })
+  messages.push(createToolResultMessage({ callId: resumed.id, content: definition.output.render(details, shown), isError: false }))
+  const fourth = JSON.parse((await step()).find(b => b.type === 'text').text)
+  assert.equal(fourth.turns, 4)
+  assert.deepEqual(fourth.notes, [[{ type: 'text', text: 'admitted' }]])
+  fx.turnEnd()
+  fx.turnStart()
+  messages.push(inbox.nextTurn.shift())
+  const fifth = JSON.parse((await step()).find(b => b.type === 'text').text)
+  assert.equal(fifth.turns, 5)
+  assert.deepEqual(fifth.input, [{ type: 'text', text: 'keep queued' }])
   fx.turnEnd()
   assert.deepEqual(http, [])
 })

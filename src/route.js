@@ -222,8 +222,9 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
         if (!groups?.length) throw new Error('尚未读取 GPT Key 分组。请在设置 → PackyCode 刷新分组。 / Refresh the GPT key groups in PackyCode settings.')
         if (usesCodexCli(groups)) return true
         if (!request?.purpose && request?.sessionId) {
+          const pending = codex.hasPendingTurn?.(request.sessionId)
           void codex.closeSession(request.sessionId)
-          if (codexContinuation(request.messages)) throw new Error('Codex CLI group changed during a tool call. Send a new message.')
+          if (pending || codexContinuation(request.messages)) throw new Error('Codex CLI group changed during a tool call. Send a new message.')
         }
         return false
       },

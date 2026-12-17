@@ -19,7 +19,7 @@ const isolated = home === process.env.HOME && secret && !config.includes(secret)
   && config.includes('base_url = "https://cf.api.fan/v1"') && config.includes('trust_level = "untrusted"')
   && process.argv.slice(2).join(' ') === 'app-server --listen stdio://'
 const threadId = 'thread_' + process.pid
-let spec, turns = 0, turnId, text
+let spec, turns = 0, turnId, text, notes = []
 const event = (method, data) => send({ method, params: { threadId, turnId, ...data } })
 function finish(answer, error) {
   if (answer) {
@@ -33,6 +33,13 @@ function finish(answer, error) {
 function command(status) {
   return { id: 'cmd', type: 'commandExecution', command: 'cat measurement.txt', status, exitCode: 0, aggregatedOutput: 'fixture result' }
 }
+function action(index) {
+  for (const status of ['inProgress', 'completed']) {
+    event(status === 'completed' ? 'item/completed' : 'item/started', {
+      item: { ...command(status), id: 'cmd-' + index, command: 'echo ' + index },
+    })
+  }
+}
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, id, params, result } = JSON.parse(line)
   if (!method) {
@@ -45,10 +52,30 @@ for await (const line of createInterface({ input: process.stdin })) {
     spec = params
     const mode = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite' }[spec.sandbox]
     reply(id, { ...spec, sandbox: { type: mode }, reasoningEffort: spec.config.model_reasoning_effort, thread: { id: threadId, ephemeral: spec.ephemeral } })
+  } else if (method === 'turn/steer') {
+    if (params.threadId !== threadId || params.expectedTurnId !== turnId
+      || Object.keys(params).sort().join(',') !== 'expectedTurnId,input,threadId') throw Error('Invalid steering target')
+    if (text === 'closing' || text === 'buffered') {
+      send({ id, error: { code: -32600, message: 'no active turn to steer' } })
+      if (text === 'closing') finish('original finished')
+      continue
+    }
+    if (text === 'unconfirmed') {
+      reply(id, { turnId: 'other' })
+      continue
+    }
+    notes.push(params.input)
+    reply(id, { turnId })
+    if (text === 'sequence' && notes.length < 10) action(notes.length + 1)
+    else {
+      if (text === 'wait') event('item/completed', { item: command('completed') })
+      finish(JSON.stringify({ notes, turns, text }))
+    }
   } else if (method === 'turn/start') {
     if (params.threadId !== threadId) throw Error('Wrong thread')
     turnId = 'turn_' + ++turns
     text = params.input.at(-1).text
+    notes = []
     reply(id, { turn: { id: turnId } })
     event('item/agentMessage/delta', { threadId: 'unrelated', itemId: 'unrelated', delta: 'unrelated' })
     event('turn/completed', { turnId: 'old', turn: { id: 'old', status: 'failed' } })
@@ -74,6 +101,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       event('item/completed', { item: command('completed') })
       if (text === 'interrupted') finish('', '403 请使用标准 Codex 客户端')
       else finish('command complete')
+    } else if (['sequence', 'unconfirmed', 'closing', 'silent', 'buffered', 'disconnected'].includes(text)) {
+      action(1)
+      if (text === 'disconnected') finish('', 'HTTP 503 temporary response failure ' + secret)
+      if (text === 'silent') finish('')
+      if (text === 'buffered') {
+        action(2)
+        finish('buffered result')
+      }
+    } else if (text === 'choose') {
+      if (!params.collaborationMode && !config.includes('default_mode_request_user_input = true')) throw Error('Choices unavailable')
+      const questions = [{ header: 'Choice', id: 'color', question: 'Choose a color',
+        options: [{ label: 'red', description: 'Warm' }, { label: 'blue', description: 'Cool' }] },
+      { header: 'Details', id: 'note', question: 'Any other details?' }]
+      send({ method: 'item/tool/requestUserInput', id: 'choice', params: { threadId, turnId, questions } })
     } else if (text === 'permission') {
       const params = { threadId, turnId, itemId: 'cmd', command: 'cat measurement.txt', cwd: spec.cwd }
       const method = 'item/commandExecution/requestApproval'

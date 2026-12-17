@@ -398,6 +398,10 @@ function mountPackyCode(ctx, config, profileFiber) {
    * stays there to its end, even if a group reading arrives during it.
    */
   ctx.on?.('session/event', (session, event) => {
+    if (event?.type === 'agent/inbox/spliced' && event.data?.target === 'next-step'
+      && event.data.inserted?.some(message => message.source?.kind === 'user')) {
+      codex.wakeForSteering(session.id)
+    }
     if (['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode'].includes(event?.type)) void codex.closeSession(session.id)
     if (['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode', 'turn/end'].includes(event?.type)) void antigravity.endReviewTurn(session.id)
     if (revokesAntigravityAccess(event)) {

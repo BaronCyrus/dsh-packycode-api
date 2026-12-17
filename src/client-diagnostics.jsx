@@ -32,7 +32,9 @@ function CodexIncidents({ events, t }) {
       <div className="pkc-status">
         {Object.hasOwn(PURPOSES, event.purpose) && <b>{t(PURPOSES[event.purpose])}</b>}
         <span className="pkc-chip" data-tone={event.retry ? 'neutral' : 'danger'}>
-          {[event.status && 'HTTP ' + event.status, event.retry && t('codexRetry'), REASONS[event.kind] && t(REASONS[event.kind])].filter(Boolean).join(' · ')}
+          {[event.status && 'HTTP ' + event.status, event.retry && t('codexRetry'),
+            !event.retry && event.kind === 'transport' && t('codexInterrupted'),
+            REASONS[event.kind] && t(REASONS[event.kind])].filter(Boolean).join(' · ')}
         </span>
         {STAGES[event.stage] && <span>{t(STAGES[event.stage])}</span>}
       </div>

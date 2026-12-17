@@ -14,12 +14,28 @@ import { currentRequest } from './request-context.js'
 const EXPIRED = 'Codex CLI 上一项操作已结束或会话设置已更改。请检查工作区后发送新消息。 / The pending Codex step expired. Check the workspace and send a new message.'
 const INTERRUPTED = 'Codex CLI 可能已执行工具，已停止自动重试。请检查工作区后继续。 / Codex may already have executed a tool. Check the workspace before continuing.'
 const PLAN_PREFIX = 'codex_plan_'
+const RESUME = 'Continue the unfinished task. First check the current workspace and prior results. Do not repeat actions that have already taken effect.'
+const STEER_UNKNOWN = 'Codex CLI 未确认补充消息，已停止自动重发。请检查工作区后再继续。 / Codex did not confirm the additional input. Check the workspace before continuing.'
+
+const retry = message => message.role === 'user' && message.source?.kind === 'retry' && message.content.length === 0
 
 /** A stale tool receipt must never start another model request on either transport. */
 export function codexContinuation(messages) {
   const last = messages?.findLast(message => message.role === 'tool' || message.role === 'assistant'
-    || (message.role === 'user' && isCliTurnSource(message.source?.kind)))
+    || retry(message) || (message.role === 'user' && isCliTurnSource(message.source?.kind)))
   if (last?.role === 'tool' && (last.toolCallId?.startsWith(CODEX_CALL_PREFIX) || last.toolCallId?.startsWith(PLAN_PREFIX))) return last
+}
+
+/** DSH appends a tool result and any admitted steering messages in the same
+ * step. Accept only the receipt of this turn, then send only the new input. */
+function additionalInput(entry, messages, history) {
+  if (entry.ticket) {
+    const result = messages.findLast(m => m.role === 'tool' || m.role === 'assistant')
+    if (result?.role !== 'tool' || result.source?.kind !== 'tool' || result.toolCallId !== entry.ticket) throw new Error(EXPIRED)
+  } else if (!entry.waitingForInput) throw new Error(EXPIRED)
+  const anchor = history.findLastIndex(m => m.role === 'user' && m.id === entry.pendingUser)
+  if (anchor < 0) throw new Error(EXPIRED)
+  return history.slice(anchor + 1).filter(m => m.role === 'user').flatMap(m => m.blocks)
 }
 
 function reviewInput(request) {
@@ -45,7 +61,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
   // Keep only a bounded host-local projection. Each public report is scoped to its session.
   const incidents = []
   function record(entry, facts, retry) {
-    if (!entry.session || (!facts.policy && facts.status !== 403 && !retry)) return
+    if (!entry.session || (!facts.policy && facts.status !== 403 && !retry && !entry.turn?.ranTool)) return
     const turn = entry.turn
     incidents.push({ session: entry.session, event: {
       time: new Date().toISOString(), model: entry.model, purpose: entry.purpose, groups: entry.groups,
@@ -70,7 +86,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     if (!entry || !live.delete(entry)) return
     clearTimeout(entry.timer)
     if (entry.id && sessions.get(entry.id) === entry) sessions.delete(entry.id)
-    if (entry.id && entry.pendingUser && entry.turn?.ranTool) interrupted.set(entry.id, entry.pendingUser)
+    if (entry.id && entry.pendingUser && (entry.turn?.ranTool || entry.hadReceipt || entry.steering)) interrupted.set(entry.id, entry.pendingUser)
     entry.controller.abort()
     // The process can already exist while initialize/thread/start is pending.
     // Wait for openCodexSession to finish its abort cleanup in that case.
@@ -94,12 +110,15 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     // already has their commands, outputs and the subsequent final answer.
     const messages = request.messages.filter(m => m.role !== 'assistant'
       || !m.content.some(b => b.type === 'tool-call' && b.name === CODEX_TOOL && b.id?.startsWith(CODEX_CALL_PREFIX)))
+      // A DSH continuation is an explicit, identified empty user message.
+      // Preserve its id so it cannot be confused with replaying an old step.
+      .map(m => id && retry(m) ? { ...m, source: { kind: 'user' }, content: [{ type: 'text', text: RESUME }] } : m)
     const history = review ? [] : conversationInput(context, { ...request, messages }, 'Codex CLI')
     const user = history.findLast(m => m.role === 'user')?.id
     const result = id && codexContinuation(request.messages)
     const planResult = result?.toolCallId?.startsWith(PLAN_PREFIX)
-    const continuation = planResult ? undefined : result
-    if (id && user && interrupted.get(id) === user) throw new Error(INTERRUPTED)
+    const stoppedAt = id && interrupted.get(id)
+    if (user && stoppedAt === user) throw new Error(INTERRUPTED)
     const owner = JSON.stringify([createHash('sha256').update(apiKey).digest('hex'), model.id, tools ? request.cwd : undefined])
     const identity = JSON.stringify([
       owner, model.contextWindow, tools, sandbox, policy.plan, policy.preset, policy.policy,
@@ -120,15 +139,22 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         (decision.approved ? 'Implement the plan approved by the user in DSH.' : decision.message) + '\n' + plan.text,
       }] })
     }
-    const resume = entry ? resumeIndex(history, entry.lastUser, entry.checkpoints) : -1
-    if (entry && (entry.identity !== identity || entry.cli?.ended || (!continuation && (resume < 0 || entry.revision !== revision?.())))) {
+    const continuation = !!entry?.turn
+    const resume = entry && !continuation ? resumeIndex(history, entry.lastUser, entry.checkpoints) : -1
+    if (entry && (entry.identity !== identity || (!continuation && (entry.cli?.ended || resume < 0 || entry.revision !== revision?.())))) {
       dispose(entry)
       entry = undefined
     }
-    if (continuation) {
-      if (!entry || entry.ticket !== continuation.toolCallId || entry.pendingUser !== user || !entry.turn) throw new Error(EXPIRED)
-    } else if (entry?.turn || (id && user && interrupted.get(id) === user)) throw new Error(EXPIRED)
-    const blocks = continuation ? undefined : review ? reviewInput(request)
+    if ((continuation && !entry) || (!continuation && result && !planResult)) throw new Error(EXPIRED)
+    if (!entry && stoppedAt) {
+      // A cold restart must quote the prior request as history. Otherwise
+      // promptBlocks would concatenate it with a new "continue" instruction.
+      const index = history.findLastIndex(m => m.role === 'user' && m.id === stoppedAt)
+      if (index >= 0) history.splice(index + 1, 0, {
+        role: 'assistant', text: 'Previous run interrupted. Tools may already have changed the workspace. Verify their effects before continuing.',
+      })
+    }
+    const blocks = continuation ? additionalInput(entry, request.messages, history) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {
       if (live.size >= 8) {
@@ -148,6 +174,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     entry.busy = true
     const signal = entry.controller.signal
     const cancel = () => dispose(entry)
+    options.signal?.addEventListener('abort', cancel, { once: true })
     try {
       options.signal?.throwIfAborted()
       // Capture the effective native turn, including the title override. A
@@ -172,43 +199,85 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         opened++
       } else if (!continuation) continued++
       output.start()
+      const start = input => startCodexTurn({
+        cli: entry.cli, blocks: input, access: policy, signal, apiKey,
+        effort: entry.effort, serviceTier: entry.serviceTier, dispose: cancel,
+      })
       if (!continuation) {
         if (id) interrupted.delete(id)
         entry.pendingUser = user
         entry.checkpoints = checkpointKey(history)
-        entry.turn = startCodexTurn({ cli: entry.cli, blocks, access: policy, signal, apiKey, effort, serviceTier, dispose: cancel })
+        entry.turn = start(blocks)
+      } else {
+        entry.waitingForInput = false
+        entry.ticket = undefined
+        if (blocks.length) {
+          // A completed turn may still have buffered tool receipts. Drain
+          // those before sending late input once on the same native thread.
+          entry.pendingUser = user
+          entry.steering = true
+          if (entry.late || !await entry.cli.steer(blocks)) (entry.late ??= []).push(...blocks)
+          entry.steering = false
+        }
       }
-      const result = await entry.turn.deliver(output, options.signal)
-      if (result.ticket) {
-        entry.ticket = result.ticket.id
-        output.call(result.ticket)
-        return
+      let delivered
+      for (;;) {
+        delivered = await entry.turn.deliver(output)
+        if (delivered.ticket) {
+          entry.ticket = delivered.ticket.id
+          entry.hadReceipt = true
+          output.call(delivered.ticket)
+          return
+        }
+        if (delivered.steering) {
+          entry.waitingForInput = true
+          output.yieldForInput()
+          return
+        }
+        if (!entry.late) break
+        signal.throwIfAborted()
+        output.separateReply()
+        entry.turn = start(entry.late)
+        entry.late = undefined
+        continued++
       }
-      output.usage(result.usage, entry.usage)
-      if (result.plan && policy.plan && request.exitPlanTool) {
-        const plan = result.plan.trim()
+      output.usage(delivered.usage, entry.usage)
+      if (delivered.plan && policy.plan && request.exitPlanTool) {
+        const plan = delivered.plan.trim()
         const ticket = PLAN_PREFIX + randomUUID()
         plans.set(id, { id: ticket, user, owner, text: plan })
         output.call({ id: ticket, name: 'exit_plan_mode', args: { plan: plan.startsWith('#') ? plan : '# Plan\n\n' + plan } })
       } else {
-        if (result.plan) output.delta('text', result.plan)
-        output.done()
+        if (delivered.plan) output.delta('text', delivered.plan)
+        output.done(entry.hadReceipt)
       }
-      entry.usage = result.usage ?? entry.usage
+      entry.usage = delivered.usage ?? entry.usage
       entry.lastUser = user
+      entry.hadReceipt = false
       entry.pendingUser = entry.ticket = entry.turn = undefined
     } catch (error) {
-      const ran = entry.turn?.ranTool
-      dispose(entry)
+      const ran = entry.turn?.ranTool || entry.hadReceipt
+      const canResume = ran && error?.codexTurnFailed && !error.codexRefusal && !entry.cli.ended && !signal.aborted && id && user && !entry.late
+      if (canResume) {
+        // The server ended the turn, not the thread. Preserve native tool
+        // history for an explicit follow-up. Never retry the failed input.
+        interrupted.set(id, user)
+        entry.lastUser = user
+        entry.pendingUser = entry.ticket = undefined
+      } else dispose(entry)
+      if ((entry.steering || entry.late) && !error?.codexRefusal) throw new Error(STEER_UNKNOWN)
       if (ran) {
         const refusal = error?.codexRefusal ? error.message + ' ' : ''
-        const warning = entry.turn.completedAction
+        const warning = entry.turn?.completedAction
           ? 'Codex CLI 已完成工具操作，后续响应中断。已停止自动重试，请先检查工作区。 / A Codex action already completed. Check the workspace before continuing.'
           : INTERRUPTED
-        throw new Error(refusal + warning)
+        entry.turn = undefined
+        entry.hadReceipt = false
+        throw new Error(refusal + warning + (canResume ? ' 线程已保留，可发送新消息继续。 / Send a new message to continue on this thread.' : ''))
       }
       throw error
     } finally {
+      options.signal?.removeEventListener('abort', cancel)
       entry.busy = false
       if (!id || !user || signal.aborted) dispose(entry)
       else {
@@ -218,6 +287,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     }
   }
   return {
+    hasPendingTurn: id => !!sessions.get(String(id))?.turn,
+    wakeForSteering(id) { sessions.get(String(id))?.turn?.wakeForSteering() },
     stats: () => ({ live: live.size, opened, continued }),
     events: sessionId => incidents.filter(item => item.session === sessionId).slice(-10).map(item => structuredClone(item.event)),
     stream(model, context, options) {

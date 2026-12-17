@@ -45,6 +45,9 @@ export function codexAccess(agent, id, serviceFor) {
     && spec.approval === 'never' && policy === 'never') sandbox = box
   return {
     sandbox, plan, preset, policy,
+    // Only wake DSH for user steering. The host still owns admission, queue
+    // edits and attachment preparation before we can send any of the input.
+    hasSteering: () => agent.session === session && agent.inbox?.nextStep?.some(m => m.source?.kind === 'user'),
     async respond(method, params, signal, item) {
       if (signal.aborted || agent.session !== session) return
       if (method === 'item/tool/requestUserInput') {

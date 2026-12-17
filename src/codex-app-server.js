@@ -13,6 +13,7 @@ import { redactSecrets } from './secret-redactor.js'
 import { CODEX_TOKEN_VARIABLE as TOKEN, codexEnvironment, codexExecutable } from './codex-binary.js'
 export { codexEnvironment, locateCodex } from './codex-binary.js'
 const BOX = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }
+const NO_ACTIVE_TURN = Symbol('no active turn')
 const MISSING = '找不到官方 Codex CLI。请在设置 → PackyCode → Codex CLI 安装或更新 @openai/codex。 / Install or update @openai/codex in PackyCode settings.'
 
 /** The key lives only in the provider process. In particular it is absent from shell tools and config.toml. */
@@ -35,6 +36,7 @@ export function codexConfiguration({ model, contextWindow, tools }, cwd, env) {
     '[sandbox_workspace_write]', 'network_access = false', 'exclude_tmpdir_env_var = true', 'exclude_slash_tmp = true',
     '[history]', 'persistence = "none"', '[analytics]', 'enabled = false',
     '[features]', 'apps = false', 'plugins = false', 'hooks = false', 'multi_agent = false',
+    ...(tools ? ['default_mode_request_user_input = true'] : []),
     'shell_snapshot = false', 'browser_use = false', 'computer_use = false', 'image_generation = false',
     ...(!tools ? ['shell_tool = false', 'unified_exec = false', 'view_image = false'] : []),
     '[shell_environment_policy]', 'inherit = "none"', 'exclude = ["' + TOKEN + '"]',
@@ -130,7 +132,10 @@ export async function openCodexSession(spec, launch = spawn) {
       const wait = pending.get(id)
       if (!wait) return
       pending.delete(id)
-      if (error) wait.reject(cliError(error, apiKey, spec.observeFailure))
+      if (error && wait.method === 'turn/steer' && /^no active turn\b/iu.test(error.message ?? '')) {
+        // The server can close its input window before turn/completed reaches stdio.
+        wait.resolve(NO_ACTIVE_TURN)
+      } else if (error) wait.reject(cliError(error, apiKey, spec.observeFailure))
       else {
         // stdout can contain the response and the first notifications in one read.
         if (wait.method === 'turn/start' && active) active.id = result?.turn?.id
@@ -155,8 +160,13 @@ export async function openCodexSession(spec, launch = spawn) {
     }
     if (!matches) return
     if (method === 'turn/completed') {
+      turn.finished = true
       if (params.turn.status === 'completed') turn.resolve()
-      else turn.reject(cliError(params.turn.error ?? turn.failure ?? { message: 'Turn did not complete.' }, apiKey, spec.observeFailure, turn.failure))
+      else {
+        const error = cliError(params.turn.error ?? turn.failure ?? { message: 'Turn did not complete.' }, apiKey, spec.observeFailure, turn.failure)
+        if (params.turn.status === 'failed') error.codexTurnFailed = true
+        turn.reject(error)
+      }
     } else if (method === 'error') {
       if (params.willRetry) spec.observeRetry?.(codexFailureFacts(params.error, apiKey))
       else turn.failure = params.error
@@ -202,19 +212,33 @@ export async function openCodexSession(spec, launch = spawn) {
     return {
       get ended() { return !!cleanup },
       close,
+      /** False only when the turn has already closed. Never replay an unconfirmed submission. */
+      async steer(blocks) {
+        const turn = active
+        if (!turn || turn.finished) return false
+        await turn.started
+        if (active !== turn || turn.finished) return false
+        turn.signal.throwIfAborted()
+        const result = await request('turn/steer', {
+          threadId, expectedTurnId: turn.id, input: blocks.map(userInput),
+        })
+        if (result === NO_ACTIVE_TURN) return false
+        if (result?.turnId !== turn.id) throw new Error('Codex CLI did not confirm the steered turn.')
+        return true
+      },
       async prompt(blocks, turn) {
         turn.signal.throwIfAborted()
         if (active) throw new Error('A Codex turn is already running.')
         const wait = Promise.withResolvers()
         active = { ...turn, ...wait }
         turn.signal.addEventListener('abort', abort, { once: true })
-        const started = request('turn/start', {
+        active.started = request('turn/start', {
           threadId, input: blocks.map(userInput), effort: turn.effort, serviceTier: turn.serviceTier,
           ...(turn.plan ? { collaborationMode: { mode: 'plan', settings: { model, reasoning_effort: turn.effort, developer_instructions: null } } } : {}),
         }).then(value => {
           if (!value?.turn?.id) throw new Error('Missing Codex turn ID.')
         })
-        try { await Promise.all([started, wait.promise]) } finally {
+        try { await Promise.all([active.started, wait.promise]) } finally {
           turn.signal.removeEventListener('abort', abort)
           active = undefined
         }

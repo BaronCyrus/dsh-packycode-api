@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.2
+
+- Enabled Codex questions with selectable options and custom answers in default mode and retained plan mode support.
+- DSH steering messages now reach the active Codex turn via `turn/steer`. Queued messages keep their next-turn delivery. Tool receipts and additional user input can arrive in the same step.
+- Preserve the thread after a recoverable tool interruption for an explicit follow-up, block automatic replay and report interruptions in diagnostics. A completed turn ending on its final tool receipt no longer fails for missing extra text.
+- Run `node scripts/codex-steer-check.mjs` after building for a local check with the official Codex CLI, ten consecutive commands and a separate queued follow-up. It uses a loopback model server and no stored credentials.
+
 ## 1.8.1
 
 - Windows now launches the native `codex.exe` from the selected npm installation for CLI checks, chats and titles. DSH can hide and close the app-server process directly. The original npm entry remains the update target.

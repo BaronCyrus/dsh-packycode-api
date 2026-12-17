@@ -33,6 +33,7 @@ async function setup(t, { locate = () => binary, launch } = {}) {
   const state = { mode: 'read-only', plan: false, answer: 'rejected', groups: ['codex'], fast: false, processCount: 0 }
   const services = {
     sandboxPolicy: { resolve: () => ({ mode: state.mode }) },
+    userQuestions: { ask: req => state.ask?.(req) },
     approval: { request: async request => { approvals.push(request); return state.answer } },
     planMode: { get: () => ({ active: state.plan }) },
   }
@@ -557,4 +558,168 @@ test('path revision takes effect at the next user turn and does not interrupt a 
   messages.push(next.message(), user('keep going'))
   assert.equal(data(await step(messages)).turns, 2)
   assert.deepEqual(codex.stats(), { live: 1, opened: 2, continued: 1 })
+})
+
+for (const plan of [false, true]) test('Codex sends selectable questions and custom answers through DSH in ' + (plan ? 'plan' : 'default') + ' mode', async t => {
+  const { step, state, agent } = await setup(t)
+  state.plan = plan
+  state.ask = request => {
+    assert.equal(request.agent, agent)
+    assert.equal(request.questions[0].header, 'Choice')
+    assert.equal(request.questions[0].options[1].description, 'Cool')
+    return { answers: [{ id: 'q1', selected: ['blue'] }, { id: 'q2', custom: ' more detail ' }] }
+  }
+  assert.deepEqual(data(await step([user('choose')])), {
+    answers: { color: { answers: ['blue'] }, note: { answers: ['more detail'] } },
+  })
+})
+
+for (const warm of [false, true]) test('10 consecutive Codex tool receipts with steering ' + (warm ? 'after a prior turn' : 'in a new conversation'), async t => {
+  const { step, state, receipt, codex } = await setup(t)
+  const messages = []
+  if (warm) {
+    messages.push(user('previous context'))
+    messages.push((await step(messages)).message())
+  }
+  messages.push(user('sequence'))
+  const expected = []
+  for (let i = 1; i <= 10; i++) {
+    const result = await step(messages)
+    assert.equal(result.finish.kind, 'tool-calls', result.finish.failure?.message)
+    assert.equal(JSON.parse(result.call.arguments).detail, 'echo ' + i)
+    const notes = ['note ' + i, 'same text']
+    expected.push(notes.map(text => ({ type: 'text', text })))
+    messages.push(result.message(), await receipt(result), user(notes[0]), user('host reminder', 'runtime-context'), user(notes[1]))
+  }
+  const final = await step(messages)
+  assert.deepEqual(data(final), { notes: expected, turns: warm ? 2 : 1, text: 'sequence' })
+  messages.push(final.message(), user('ordinary follow-up'))
+  const next = data(await step(messages))
+  assert.equal(next.turns, warm ? 3 : 2)
+  assert.deepEqual(next.input, [{ type: 'text', text: 'ordinary follow-up' }])
+  assert.equal(state.processCount, 1)
+  assert.equal(codex.stats().opened, 1)
+})
+
+test('a busy tool yields for DSH input admission, leaving the next-turn queue intact', async t => {
+  const { step, agent, state, receipt, codex } = await setup(t)
+  const queued = user('after this task')
+  agent.inbox = { nextTurn: [queued], nextStep: [] }
+  const messages = [user('wait')]
+  let inserted = false
+  state.activity = () => {
+    if (inserted) return
+    inserted = true
+    agent.inbox.nextStep.push(user('add this now'))
+    codex.wakeForSteering(agent.session.id)
+  }
+  const paused = await step(messages)
+  assert.equal(paused.finish.kind, 'stop')
+  assert.equal(paused.answer, '')
+  messages.push(paused.message(), ...agent.inbox.nextStep.splice(0))
+  const result = await step(messages)
+  assert.equal(result.call?.name, CODEX_TOOL, result.finish.failure?.message)
+  messages.push(result.message(), await receipt(result))
+  const end = await step(messages)
+  assert.deepEqual(data(end).notes, [[{ type: 'text', text: 'add this now' }]])
+  assert.equal(data(end).turns, 1)
+  assert.deepEqual(agent.inbox.nextTurn, [queued])
+  messages.push(end.message(), agent.inbox.nextTurn.shift())
+  const next = data(await step(messages))
+  assert.equal(next.turns, 2)
+  assert.deepEqual(next.input, [{ type: 'text', text: 'after this task' }])
+  assert.equal(state.processCount, 1)
+})
+
+for (const mode of ['buffered', 'closing']) test('late steering is delivered once after the original turn ends: ' + mode, async t => {
+  const { step, state, receipt } = await setup(t)
+  const messages = [user(mode)]
+  const first = await step(messages)
+  messages.push(first.message(), await receipt(first), user('first addition'))
+  const additions = ['first addition']
+  if (mode === 'buffered') {
+    const second = await step(messages)
+    assert.equal(JSON.parse(second.call.arguments).detail, 'echo 2')
+    messages.push(second.message(), await receipt(second), user('second addition'))
+    additions.push('second addition')
+  }
+  const final = await step(messages)
+  assert.equal(final.finish.kind, 'stop', final.finish.failure?.message)
+  const [original, followup] = final.answer.split('\n\n')
+  assert.equal(original, mode === 'buffered' ? 'buffered result' : 'original finished')
+  const answer = JSON.parse(followup)
+  assert.equal(answer.turns, 2)
+  assert.deepEqual(answer.input, additions.map(text => ({ type: 'text', text })))
+  assert.equal(state.processCount, 1)
+})
+
+test('completed tools without an extra text response end normally without replay', async t => {
+  const { step, receipt, state } = await setup(t)
+  const messages = [user('silent')]
+  const result = await step(messages)
+  const end = await step([...messages, result.message(), await receipt(result)])
+  assert.equal(end.finish.kind, 'stop')
+  assert.match(end.answer, /工具结果/)
+  assert.equal(state.processCount, 1)
+})
+
+test('an unconfirmed steer is never replayed on another turn', async t => {
+  const { step, receipt, state, codex } = await setup(t)
+  const messages = [user('unconfirmed')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action), user('new instruction'))
+  const rejected = await step(messages)
+  assert.match(rejected.finish.failure.message, /未确认补充消息/)
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal(state.processCount, 1)
+  assert.equal(codex.stats().live, 0)
+})
+
+test('an interrupted response retains the thread and tool history only for a new user instruction', async t => {
+  const { step, receipt, state, codex, agent } = await setup(t)
+  const messages = [user('disconnected')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action))
+  const failed = await step(messages)
+  assert.equal(failed.finish.failure.code, 'PI_AI_ERROR')
+  assert.ok(!failed.finish.failure.message.includes(key))
+  assert.match(failed.finish.failure.message, /已停止自动重试/)
+  assert.match(failed.finish.failure.message, /线程已保留/)
+  const failure = codex.events(agent.session.id).at(-1)
+  assert.equal(failure.status, 503)
+  assert.equal(failure.stage, 'after-tool')
+  assert.equal(failure.kind, 'transport')
+  await codex.endTurn(agent.session.id)
+  assert.equal((await step(messages)).finish.kind, 'error')
+  const next = data(await step([...messages, user('重新开始未完成的任务')]))
+  assert.equal(next.turns, 2)
+  assert.deepEqual(next.input, [{ type: 'text', text: '重新开始未完成的任务' }])
+  assert.equal(state.processCount, 1)
+})
+
+test('a cold explicit DSH retry quotes the interrupted task and never resubmits its command', async t => {
+  const { step, receipt, state } = await setup(t)
+  const messages = [user('interrupted')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action))
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal(state.processCount, 1)
+  messages.push(createUserMessage({ content: [], source: { kind: 'retry', rpcId: 'manual-1' } }))
+  const next = data(await step(messages))
+  assert.match(next.input[0].text, /Prior conversation for context/)
+  assert.match(next.input[0].text, /Previous run interrupted/)
+  assert.match(next.input.at(-1).text, /Do not repeat/)
+  assert.equal(next.input.length, 2)
+  assert.equal(state.processCount, 2)
+})
+
+test('a pending native receipt plus user input cannot cross into HTTP if the key group changes', async t => {
+  const { step, state, receipt, http } = await setup(t)
+  const messages = [user('sequence')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action), user('adjust this'))
+  state.groups = ['azure-officially']
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.deepEqual(http, [])
 })
