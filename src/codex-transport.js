@@ -9,6 +9,7 @@ import { planAnswer } from './claude-cli-transport.js'
 import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
 import { locateCodex, openCodexSession } from './codex-app-server.js'
 import { codexOutput, startCodexTurn } from './codex-turn.js'
+import { PROVIDER } from './constants.js'
 import { currentRequest } from './request-context.js'
 
 const EXPIRED = 'Codex CLI 上一项操作已结束或会话设置已更改。请检查工作区后发送新消息。 / The pending Codex step expired. Check the workspace and send a new message.'
@@ -29,13 +30,33 @@ export function codexContinuation(messages) {
 /** DSH appends a tool result and any admitted steering messages in the same
  * step. Accept only the receipt of this turn, then send only the new input. */
 function additionalInput(entry, messages, history) {
+  const boundary = messages.findLastIndex(m => m.role === 'tool' || m.role === 'assistant')
+  const result = messages[boundary]
   if (entry.ticket) {
-    const result = messages.findLast(m => m.role === 'tool' || m.role === 'assistant')
     if (result?.role !== 'tool' || result.source?.kind !== 'tool' || result.toolCallId !== entry.ticket) throw new Error(EXPIRED)
   } else if (!entry.waitingForInput) throw new Error(EXPIRED)
   const anchor = history.findLastIndex(m => m.role === 'user' && m.id === entry.pendingUser)
-  if (anchor < 0) throw new Error(EXPIRED)
-  return history.slice(anchor + 1).filter(m => m.role === 'user').flatMap(m => m.blocks)
+  if (anchor >= 0) return history.slice(anchor + 1).filter(m => m.role === 'user').flatMap(m => m.blocks)
+
+  // DSH can replace the initiating message with a summary while keeping
+  // the last tool pair. The active CLI already knows the compacted prefix.
+  // Only a new checkpoint before this step's receipt (or steering pause)
+  // can stand in for the missing anchor. Never send the summary as input.
+  const checkpoint = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
+  if (!entry.pendingUser || checkpoint < 0 || checkpoint >= boundary || checkpointKey(history) === entry.checkpoints) throw new Error(EXPIRED)
+  if (!entry.ticket && (result.role !== 'assistant' || result.source?.provider !== PROVIDER || result.source.model !== entry.model)) throw new Error(EXPIRED)
+  const admitted = new Set(messages.slice(boundary + 1).filter(m => m.role === 'user').map(m => m.id))
+  return history.filter(m => m.role === 'user' && admitted.has(m.id)).flatMap(m => m.blocks)
+}
+
+/** Describe the foreground turn without retaining any message, path or native id. */
+function threadOrigin(entry, history, messages) {
+  if (entry.cli) return 'continued'
+  if (history.some(m => m.role === 'summary')) return 'checkpoint'
+  if (!history.some(m => m.role === 'assistant')) return history.length > 1 ? 'multiple-inputs' : 'fresh'
+  const mixed = messages.some(m => m.role === 'assistant' && m.source?.kind === 'model'
+    && (m.source.provider !== PROVIDER || m.source.model !== entry.model))
+  return mixed ? 'cross-model' : 'history'
 }
 
 function reviewInput(request) {
@@ -66,6 +87,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     incidents.push({ session: entry.session, event: {
       time: new Date().toISOString(), model: entry.model, purpose: entry.purpose, groups: entry.groups,
       transport: 'app-server', reasoningEffort: entry.effort, serviceTier: entry.serviceTier,
+      ...(entry.threadOrigin ? { threadOrigin: entry.threadOrigin } : {}),
       ...(entry.version ? { cliVersion: entry.version } : {}),
       ...(facts.requestId ? { requestId: facts.requestId } : {}),
       ...(facts.status ? { status: facts.status } : {}),
@@ -182,6 +204,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       if (!continuation) {
         entry.effort = effort
         entry.serviceTier = serviceTier
+        if (id) entry.threadOrigin = threadOrigin(entry, history, messages)
       }
       if (!entry.cli) {
         const startup = options.signal ? AbortSignal.any([signal, options.signal]) : signal
@@ -237,6 +260,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         if (!entry.late) break
         signal.throwIfAborted()
         output.separateReply()
+        entry.threadOrigin = 'continued'
         entry.turn = start(entry.late)
         entry.late = undefined
         continued++
@@ -279,8 +303,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     } finally {
       options.signal?.removeEventListener('abort', cancel)
       entry.busy = false
-      if (!id || !user || signal.aborted) dispose(entry)
-      else {
+      // An outstanding receipt is active work, even while a slow host
+      // compaction runs. endTurn/closeSession still cancel unfinished work.
+      if (!id || signal.aborted || (!user && !entry.turn)) dispose(entry)
+      else if (!entry.turn) {
         entry.timer = setTimeout(cancel, 5 * 60_000)
         entry.timer.unref()
       }

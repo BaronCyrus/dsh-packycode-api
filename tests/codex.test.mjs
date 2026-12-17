@@ -517,7 +517,7 @@ test('per-session 403 records separate policy, plan and unknown refusals from re
   assert.ok(Number.isFinite(Date.parse(time)))
   assert.deepEqual(result, {
     cliVersion: '0.178.0', groups: ['codex'], model, purpose: 'chat', status: 403,
-    transport: 'app-server', reasoningEffort: 'high', serviceTier: 'default',
+    transport: 'app-server', reasoningEffort: 'high', serviceTier: 'default', threadOrigin: 'fresh',
     kind: 'client-policy', stage: 'before-tool', retry: false, requestId: '01M4Q6FJ05BX8Z4SWZ01RXSNSS',
   })
   for (const [text, kind] of [['plan-access', 'plan-access'], ['bare', 'forbidden']]) {
@@ -722,4 +722,122 @@ test('a pending native receipt plus user input cannot cross into HTTP if the key
   state.groups = ['azure-officially']
   assert.equal((await step(messages)).finish.kind, 'error')
   assert.deepEqual(http, [])
+})
+
+const checkpoint = id => createUserMessage({
+  source: { kind: 'compact-checkpoint', compactionId: id },
+  content: [{ type: 'text', text: 'Summary ' + id }],
+})
+
+test('policy refusals distinguish fresh, live, restored and cross-model turns without recording history', async t => {
+  const { step, state, agent, codex, receipt } = await setup(t)
+  const latest = () => codex.events(agent.session.id).at(-1)
+  const first = user('private task')
+  const answer = (await step([first])).message()
+  const messages = [first, answer, user('policy-after-commands')]
+  for (const expected of ['completed', 'failed', 'completed', 'completed']) {
+    const call = await step(messages)
+    const result = await receipt(call)
+    assert.ok(result.content[0].text.startsWith(expected))
+    messages.push(call.message(), result)
+  }
+  const failed = await step(messages)
+  assert.match(failed.finish.failure.message, /Request ID 01M4Q6FJ05BX8Z4SWZ01RXSNSS/)
+  assert.equal(latest().stage, 'after-tool')
+  assert.equal(latest().status, 403)
+  assert.equal(latest().kind, 'client-policy')
+  assert.equal(latest().threadOrigin, 'continued')
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal(state.processCount, 1)
+  const mixed = { ...answer, source: { ...answer.source, model: 'gpt-6.3-astra' } }
+  for (const [prefix, expected] of [
+    [[], 'fresh'], [[first], 'multiple-inputs'], [[first, answer], 'history'],
+    [[first, mixed], 'cross-model'], [[checkpoint('private summary'), first, mixed], 'checkpoint'],
+  ]) {
+    assert.equal((await step([...prefix, user('refusal')])).finish.kind, 'error')
+    assert.equal(latest().threadOrigin, expected)
+  }
+  const log = JSON.stringify(codex.events(agent.session.id))
+  for (const secret of [key, agent.session.id, 'private task', 'private summary', 'gpt-6.3-astra', 'measurement.txt']) {
+    assert.ok(!log.includes(secret))
+  }
+})
+
+test('steering after repeated compaction never replays summarized work, retained input or receipts', async t => {
+  const { step, state, receipt, codex } = await setup(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let messages = [user('sequence')]
+  const expected = []
+  for (let n = 1; n <= 10; n++) {
+    const action = await step(messages)
+    assert.equal(action.call?.name, CODEX_TOOL, action.finish.failure?.message)
+    assert.equal(JSON.parse(action.call.arguments).detail, 'echo ' + n)
+    const shown = await receipt(action)
+    // DSH is still working on this turn, not idle, while it compacts.
+    t.mock.timers.tick(5 * 60_000 + 1)
+    assert.equal(codex.stats().live, 1)
+    const text = 'additional input ' + n
+    messages = [checkpoint('cp-' + n), user('retained older input'), action.message(), shown,
+      user('host reminder', 'runtime-context'), user(text)]
+    expected.push([{ type: 'text', text }])
+  }
+  const final = await step(messages)
+  assert.deepEqual(data(final), { notes: expected, turns: 1, text: 'sequence' })
+  assert.equal(state.processCount, 1)
+  // At the next ordinary turn the host's new checkpoint is authoritative.
+  const next = data(await step([...messages, final.message(), user('next question')]))
+  assert.equal(state.processCount, 2)
+  assert.match(next.input[0].text, /Summary cp-10/)
+  assert.deepEqual(next.input.at(-1), { type: 'text', text: 'next question' })
+})
+
+test('compaction at a steering pause delivers only input admitted after the pause', async t => {
+  const { step, agent, receipt, state, codex } = await setup(t)
+  agent.inbox = { nextStep: [] }
+  state.activity = () => {
+    if (agent.inbox.nextStep.length) return
+    agent.inbox.nextStep.push(user('steer after summary'))
+    codex.wakeForSteering(agent.session.id)
+  }
+  const paused = await step([user('wait')])
+  state.activity = undefined
+  const messages = [checkpoint('steer'), paused.message(), ...agent.inbox.nextStep.splice(0)]
+  const action = await step(messages)
+  assert.equal(action.call?.name, CODEX_TOOL, action.finish.failure?.message)
+  const end = await step([...messages, action.message(), await receipt(action)])
+  assert.deepEqual(data(end).notes, [[{ type: 'text', text: 'steer after summary' }]])
+  assert.equal(state.processCount, 1)
+})
+
+test('a summary cannot authorize a stale tool result or explain a missing user without a new checkpoint', async t => {
+  const { step, state, receipt } = await setup(t)
+  const action = await step([checkpoint('before'), user('action')])
+  const shown = await receipt(action)
+  for (const messages of [
+    [action.message(), shown],
+    [checkpoint('before'), action.message(), shown],
+    [checkpoint('after'), action.message(), { ...shown, toolCallId: 'codex_item_wrong' }],
+    [checkpoint('after'), action.message(), { ...shown, source: { kind: 'user' } }],
+    [action.message(), shown, checkpoint('after')],
+  ]) {
+    const rejected = await step(messages)
+    assert.match(rejected.finish.failure?.message ?? '', /expired/)
+  }
+  assert.equal(state.processCount, 1)
+  const end = await step([checkpoint('after'), action.message(), shown])
+  assert.equal(end.answer, 'command complete')
+  const replay = await step([checkpoint('after'), action.message(), shown])
+  assert.match(replay.finish.failure?.message ?? '', /expired/)
+  assert.equal(state.processCount, 1)
+})
+
+test('a compacted tool continuation is rejected after changing the sandbox', async t => {
+  const { step, state, receipt, codex } = await setup(t)
+  const action = await step([user('action')])
+  const shown = await receipt(action)
+  state.mode = 'workspace-write'
+  const rejected = await step([checkpoint('after'), action.message(), shown, user('do not resend')])
+  assert.match(rejected.finish.failure?.message ?? '', /expired/)
+  assert.equal(codex.stats().live, 0)
+  assert.equal(state.processCount, 1)
 })

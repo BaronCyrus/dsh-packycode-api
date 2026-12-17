@@ -86,6 +86,19 @@ function mount(t, item) {
   }
 }
 
+test('image views without a status display as recorded, including persisted receipts', t => {
+  const item = { type: 'imageView', path: 'sample.png' }
+  const view = mount(t, item)
+  view.expand()
+  for (const legacy of [false, true]) {
+    view.update(item, legacy)
+    assert.match(view.display(), /查看图片/)
+    assert.match(view.display(), /sample\.png/)
+    assert.match(view.display(), /已记录/)
+    assert.doesNotMatch(view.display(), /unknown|已完成/)
+  }
+})
+
 test('the built Codex command card shows failures, elapsed time, cwd, output and legacy receipts', t => {
   const item = { type: 'commandExecution', status: 'completed', command: 'node --test', exitCode: 1, cwd: '/project', durationMs: 28, aggregatedOutput: 'check failed\nmore details' }
   const view = mount(t, item)

@@ -22,6 +22,10 @@ const messageOf = failure => (failure instanceof Error ? failure.message : Strin
 const STAGES = { startup: 'codexStartup', 'before-tool': 'codexBeforeTool', 'tool-started': 'codexDuringTool', 'after-tool': 'codexAfterTool' }
 const REASONS = { 'client-policy': 'codexPolicy', 'plan-access': 'codexPlanAccess', 'test-message': 'codexTestMessage', forbidden: 'codexForbidden' }
 const PURPOSES = { chat: 'codexChat', 'session-title': 'codexTitle', 'auto-review': 'codexReview', compaction: 'codexCompaction' }
+const ORIGINS = {
+  fresh: 'codexNewThread', continued: 'codexContinuedThread', history: 'codexHistoryThread',
+  'cross-model': 'codexMixedThread', checkpoint: 'codexSummaryThread', 'multiple-inputs': 'codexMultipleInputs',
+}
 
 function CodexIncidents({ events, t }) {
   if (!events?.length) return null
@@ -31,6 +35,7 @@ function CodexIncidents({ events, t }) {
     {[...events].reverse().map((event, i) => <div key={i} className="pkc-codex-event">
       <div className="pkc-status">
         {Object.hasOwn(PURPOSES, event.purpose) && <b>{t(PURPOSES[event.purpose])}</b>}
+        {Object.hasOwn(ORIGINS, event.threadOrigin) && <span>{t(ORIGINS[event.threadOrigin])}</span>}
         <span className="pkc-chip" data-tone={event.retry ? 'neutral' : 'danger'}>
           {[event.status && 'HTTP ' + event.status, event.retry && t('codexRetry'),
             !event.retry && event.kind === 'transport' && t('codexInterrupted'),

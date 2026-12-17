@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Real Codex app-server + DSH adapter against a local scripted Responses server.
  * No stored key, host profile or external model calls. Run after building.
- * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol]
+ * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction]
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -20,12 +20,14 @@ import {
 } from '../lib/index.js'
 import { createCodexCliManager } from '../src/codex-install.js'
 
-const model = process.argv[2] ?? 'gpt-6.3-astra'
+const withCompaction = process.argv.includes('--with-compaction')
+const model = process.argv.slice(2).find(arg => arg !== '--with-compaction') ?? 'gpt-6.3-astra'
 assert.ok(isGptResponsesModel(model))
 const count = 10
 const original = randomUUID()
 const queued = randomUUID()
 const markers = Array.from({ length: count }, () => randomUUID())
+const checkpointMarker = randomUUID()
 const fixture = randomUUID()
 const key = 'loopback-only-' + randomUUID()
 const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-steering-')))
@@ -67,6 +69,7 @@ const server = createServer(async (req, res) => {
     const input = JSON.stringify(body.input)
     seen.push({
       original: input.split(original).length - 1, queued: input.split(queued).length - 1,
+      checkpoint: input.includes(checkpointMarker),
       notes: markers.map(m => input.split(m).length - 1),
       results: body.input.filter(m => m.type === 'function_call_output' && JSON.stringify(m.output).includes(fixture)).length,
       choice: body.input.some(m => m.type === 'function_call_output' && JSON.stringify(m.output).includes('blue')),
@@ -166,27 +169,39 @@ try {
       assert.ok(result.text.includes(fixture), 'Unexpected command result')
       receipts++
       messages.push(createToolResultMessage({ callId: call.id, content: tool.output.render(args, result), isError: false }))
+      if (withCompaction && [3, 6, 8].includes(receipts)) {
+        // Model DSH replacing the prefix while retaining the last tool pair.
+        // The active native turn must not receive the checkpoint a second time.
+        const checkpoint = createUserMessage({
+          source: { kind: 'compact-checkpoint', compactionId: randomUUID() },
+          content: [{ type: 'text', text: [checkpointMarker, original, ...markers.slice(0, inserted)].join(' ') }],
+        })
+        messages.splice(0, messages.length - 2, checkpoint)
+      }
     }
     throw new Error('Too many host steps')
   }
   assert.equal(await run(user(original), true), 'series finished')
   assert.equal(inbox.nextTurn.length, 1)
+  assert.equal(codex.stats().opened, 1)
   assert.equal(await run(inbox.nextTurn.shift(), false), 'queued response')
   assert.equal(requests, count + 3)
   assert.equal(questions, 1)
   assert.equal(receipts, count)
   assert.equal(starts, 2)
   assert.equal(steers, count)
-  assert.equal(codex.stats().opened, 1)
+  assert.equal(codex.stats().opened, withCompaction ? 2 : 1)
   for (const [index, data] of seen.entries()) {
     const completed = Math.min(count, Math.max(0, index - 1))
     assert.equal(data.original, 1)
-    assert.equal(data.choice, index >= 1)
+    const restored = withCompaction && index === count + 2
+    assert.equal(data.checkpoint, restored)
+    assert.equal(data.choice, !restored && index >= 1)
     assert.equal(data.queued, Number(index === count + 2))
-    assert.equal(data.results, completed)
+    assert.equal(data.results, restored ? 0 : completed)
     assert.deepEqual(data.notes, markers.map((_, n) => Number(n < completed)), 'Steering history at request ' + (index + 1))
   }
-  console.log(JSON.stringify({ model, version: (await manager.binary()).version, requests, questions, receipts, starts, steers, verified: true }))
+  console.log(JSON.stringify({ model, version: (await manager.binary()).version, requests, questions, receipts, starts, steers, withCompaction, verified: true }))
 } catch (error) {
   console.error(JSON.stringify({ requests, questions, receipts, starts, steers, inserted, seen }))
   throw error

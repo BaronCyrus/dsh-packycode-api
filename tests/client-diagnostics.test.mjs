@@ -104,13 +104,13 @@ test('Codex diagnostics distinguish retries and final client refusals and clear 
     { time: '2026-12-16T12:11:30Z', model: 'gpt-6.2-sol', purpose: 'session-title', stage: 'before-tool', kind: 'transport', retry: true, status: 503 },
     { time: '2026-12-16T12:12:30Z', model: 'gpt-6.2-sol', purpose: 'chat', stage: 'after-tool', kind: 'client-policy', status: 403,
       requestId: '01M4Q6FJ05BX8Z4SWZ01RXSNSS', groups: ['codex'], cliVersion: '0.178.0',
-      transport: 'app-server', reasoningEffort: 'high', serviceTier: 'default' },
+      transport: 'app-server', reasoningEffort: 'high', serviceTier: 'default', threadOrigin: 'cross-model' },
     { time: '2026-12-16T12:13:30Z', model: 'gpt-6.3-astra', purpose: 'chat', stage: 'after-tool', kind: 'transport', retry: false },
   ]
   const page = await diagnosticsFixture(t, { codex })
   await page.click(zh.diagGenerate)
   for (const label of [zh.codexTitle, zh.codexChat, zh.codexRetry, zh.codexPolicy, zh.codexAfterTool, '0.178.0', 'HTTP 403',
-    codex[1].requestId, 'app-server', 'high', 'default', zh.codexInterrupted]) {
+    codex[1].requestId, 'app-server', 'high', 'default', zh.codexInterrupted, zh.codexMixedThread]) {
     assert.ok(text(page.card()).includes(label))
   }
   await page.click(zh.diagCopy)

@@ -476,3 +476,90 @@ test(`DSH ${runtimeVersion} registers settings and composer controls with the Re
   await fiber.dispose()
   assert.equal(slots.entries('settings.section').length, 0)
 })
+
+test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the active tool chain`, async t => {
+  const { BlockAssembler, createAssistantMessage, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')
+  const config = { provider: 'packycode', model: 'gpt-6.3-astra', reasoningEffort: 'high' }
+  const cwd = await mkdtemp(join(tmpdir(), 'codex-compact-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const events = []
+  const session = {
+    id: 'tool-compaction', surface: { nodes: [], replaceGeneration: 0 },
+    get seq() { return events.length },
+    requestHeader: () => ({ config }), eventAt: seq => events[seq],
+    deriveEventMessage: event => event.data.message ?? event.data, toolHistory: () => [],
+    append(type, data, { surfaceOp } = {}) {
+      const event = { seq: events.length, type, data }
+      events.push(event)
+      const nodes = this.surface.nodes
+      if (surfaceOp === 'append') nodes.push(event.seq)
+      if (surfaceOp?.op === 'replace') {
+        const start = nodes.indexOf(surfaceOp.startSeq)
+        nodes.splice(start, nodes.indexOf(surfaceOp.endSeq) - start + 1, event.seq)
+        this.surface.replaceGeneration++
+      }
+      return event
+    },
+  }
+  let tool
+  const agent = { session, ctx: { tools: { register(def) { tool = def; return () => {} } } } }
+  const bridge = plugin.createCodexBridge({ serviceFor: (_, name) => name === 'approval' ? { request: () => 'rejected' } : undefined })
+  bridge.attach(agent)
+  const codex = plugin.createCodexTransport({
+    access: request => bridge.access(agent, request),
+    binary: () => fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url)),
+  })
+  t.after(async () => { bridge.close(); await codex.close() })
+  const { ctx, llm } = await route(t, { codex, resolveWorkingDirectory: () => cwd, getGptContextWindow: () => '272k' })
+  const append = msg => session.append(msg.role === 'user' ? 'user/message' : msg.role === 'tool' ? 'tool/result' : 'assistant/message',
+    msg.role === 'user' ? msg : { message: msg }, { surfaceOp: 'append' })
+  const input = (text, kind = 'user') => append(createUserMessage({ source: { kind }, content: [{ type: 'text', text }] }))
+  session.append('turn/start', { turn: 1 })
+  for (let n = 0; n < 81; n++) {
+    input('older prompt ' + n)
+    append(createAssistantMessage({ source: config, content: [{ type: 'text', text: 'answer ' + n }] }))
+  }
+  input('initial runtime', 'runtime-context')
+  input('image-series')
+  const current = () => session.surface.nodes.map(seq => session.deriveEventMessage(events[seq]))
+  const step = async () => {
+    const prepared = await llm.prepareCall(config)
+    const builder = new BlockAssembler()
+    for await (const chunk of prepared.stream({ ...prepared.config, sessionId: session.id, messages: current(),
+      tools: [tool], signal: AbortSignal.timeout(8000) })) builder.push(chunk)
+    assert.notEqual(builder.finish.kind, 'error', builder.finish.failure?.message)
+    append(builder.message({ kind: 'model', provider: config.provider, model: config.model }))
+    const call = builder.blocks().find(b => b.type === 'tool-call')
+    if (!call) return builder.blocks().find(b => b.type === 'text')?.text
+    const args = JSON.parse(call.arguments)
+    const result = await tool.execute(args, { agent, callId: call.id })
+    append(createToolResultMessage({ callId: call.id, content: tool.output.render(args, result), isError: false }))
+    return args.detail
+  }
+  assert.equal(await step(), 'echo 1')
+  assert.equal(await step(), 'sample.png')
+  // Price the first 166 rows at 114,432 tokens without allocating a large fixture.
+  ctx.provide('tokenMeter', {
+    estimateMessage: () => 100,
+    measure() {
+      const nodes = session.surface.nodes.map(seq => {
+        const tokens = seq === 1 ? 582 : seq <= 166 ? 690 : 100
+        return { seq, tokens, heuristicTokens: tokens }
+      })
+      return { nodes, totalTokens: nodes.reduce((sum, node) => sum + node.tokens, 0) }
+    },
+  })
+  ctx.provide('sessionProjections', { register: () => ({ stateOf: () => config }) })
+  ctx.provide('sessions', {})
+  new BasicCompactionEngine(ctx, { retainTokens: 1, thresholdRatio: 0.4 })
+  await ctx.waterfall('agent/pre-step', { agent, signal: new AbortController().signal, modelSelection: config }, () => Promise.resolve())
+  const summary = events.find(e => e.type === 'compaction/summary')
+  assert.equal(summary?.data.shadowedSeqs.length, 166)
+  assert.equal(summary.data.shadowedTokenCount, 114432)
+  assert.equal(current()[0].source.kind, 'compact-checkpoint')
+  assert.deepEqual(current().map(m => m.role), ['user', 'assistant', 'tool'])
+  input('after compaction', 'runtime-context')
+  assert.equal(await step(), 'echo 3')
+  assert.equal(await step(), 'series complete')
+  assert.equal(codex.stats().opened, 2, 'only the original CLI and the isolated summarizer')
+})

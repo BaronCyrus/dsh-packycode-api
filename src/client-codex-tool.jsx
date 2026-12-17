@@ -37,7 +37,7 @@ export function CodexToolCard({ block, phase, inspect, openFile, useDisclosure =
   const meta = block?.meta?.kind === 'codex-activity' ? block.meta : undefined
   const output = settled ? toolResultText(block?.content) : ''
   // Old receipts persisted the outcome as the first line of plain text.
-  const legacy = !meta && /^(completed|failed|declined|cancelled|interrupted)(?: · exit (-?\d+))?(?:\n|$)/u.exec(output)
+  const legacy = !meta && /^(completed|failed|declined|cancelled|interrupted|unknown)(?: · exit (-?\d+))?(?:\n|$)/u.exec(output)
   const status = meta?.status ?? legacy?.[1]
   const exit = meta?.exitCode ?? (legacy?.[2] === undefined ? undefined : Number(legacy[2]))
   const denied = status === 'declined'
@@ -51,11 +51,14 @@ export function CodexToolCard({ block, phase, inspect, openFile, useDisclosure =
   const title = files.length > 1 ? fill(t('codexFiles'), { count: files.length }) : args?.detail || 'Codex CLI'
   const caption = [t(state), exit == null ? '' : fill(t('codexExit'), { code: exit }),
     meta?.durationMs == null ? '' : meta.durationMs + ' ms'].filter(Boolean).join(' · ')
-  const body = command && meta ? output.replace(/^[^\n]*(?:\n|$)/u, '') : output
+  // An imageView receipt can consist of its path alone, with no status or output.
+  const body = command && meta ? output.replace(/^[^\n]*(?:\n|$)/u, '')
+    : status === 'unknown' && output === 'unknown' ? '' : output
   return <div className="pkc-mirror">
     <button className="pkc-mirror-toggle" type="button" aria-expanded={expanded} onClick={toggle}>
       <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-      <span className="pkc-meta">{command ? t('codexCommand') : files.length ? t('codexChange') : 'Codex'}</span>
+      <span className="pkc-meta">{command ? t('codexCommand') : files.length ? t('codexChange')
+        : args?.activity === 'imageView' ? t('codexImageView') : 'Codex'}</span>
       <span className="pkc-mirror-title">{title}</span>
       <span className={failed || denied ? 'pkc-error' : 'pkc-meta'}>{caption}</span>
     </button>

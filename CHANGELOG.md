@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.3
+
+- Fixed a Codex step expiring when DSH compacted its initiating message while the native turn was still waiting for a tool receipt. The live turn continues with the matching receipt and newly admitted input. The idle timer now applies between native turns.
+- Codex diagnostics distinguish new threads, live continuations and restored history, including cross-model history and checkpoints. Image views without a status display as recorded.
+- Run `node scripts/codex-steer-check.mjs gpt-6.3-astra --with-compaction` after building to check ten commands, steering during repeated history compaction and a queued follow-up with the official CLI and a local model fixture.
+
 ## 1.8.2
 
 - Enabled Codex questions with selectable options and custom answers in default mode and retained plan mode support.

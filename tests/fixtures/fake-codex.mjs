@@ -86,7 +86,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     else if (text === 'plan-access') finish('', 'HTTP 403 usage_not_included ' + secret)
     else if (text === 'bare') finish('', 'HTTP 403 Forbidden ' + secret)
-    else if (text === 'unfinished') {
+    else if (text.startsWith('Summarize the following conversation data')) finish('Previously inspected the project.')
+    else if (text === 'policy-after-commands') {
+      action(1)
+      event('item/completed', { item: { ...command('failed'), id: 'failed', exitCode: 1 } })
+      action(3)
+      action(4)
+      finish('', 'HTTP 403 请使用标准 Codex 客户端 (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS)')
+    } else if (text === 'image-series') {
+      action(1)
+      const image = { type: 'imageView', id: 'preview', path: 'sample.png' }
+      event('item/started', { item: image })
+      event('item/completed', { item: image })
+      action(3)
+      finish('series complete')
+    } else if (text === 'unfinished') {
       event('item/started', { item: command('inProgress') })
       finish('', '403 请使用标准 Codex 客户端')
     }
