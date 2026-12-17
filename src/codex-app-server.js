@@ -10,7 +10,7 @@ import { DEFAULT_API_HOST } from './constants.js'
 import { classifyClientPolicy, classifyGatewayFailure, classifyTestMessagePolicy } from './failures.js'
 import { pathKey } from './locate.js'
 import { redactSecrets } from './secret-redactor.js'
-import { CODEX_TOKEN_VARIABLE as TOKEN, codexEnvironment } from './codex-binary.js'
+import { CODEX_TOKEN_VARIABLE as TOKEN, codexEnvironment, codexExecutable } from './codex-binary.js'
 export { codexEnvironment, locateCodex } from './codex-binary.js'
 const BOX = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }
 const MISSING = '找不到官方 Codex CLI。请在设置 → PackyCode → Codex CLI 安装或更新 @openai/codex。 / Install or update @openai/codex in PackyCode settings.'
@@ -84,7 +84,8 @@ const userInput = block => block.type === 'image'
 
 /** A thread has one owner. Its approval and input handlers live only for the current turn. */
 export async function openCodexSession(spec, launch = spawn) {
-  const { binary, apiKey, model, tools, sandbox, signal, effort, serviceTier } = spec
+  const { apiKey, model, tools, sandbox, signal, effort, serviceTier } = spec
+  const binary = codexExecutable(spec.binary)
   if (!binary || !isAbsolute(binary)) throw new Error(MISSING)
   if (!apiKey || !Object.hasOwn(BOX, sandbox) || !Number.isSafeInteger(spec.contextWindow)) throw new Error('Invalid Codex session settings.')
   signal.throwIfAborted()
@@ -169,10 +170,10 @@ export async function openCodexSession(spec, launch = spawn) {
     await writeFile(join(home, 'config.toml'), codexConfiguration(spec, cwd, env), { mode: 0o600 })
     signal.throwIfAborted()
     const args = ['app-server', '--listen', 'stdio://']
-    const wrapper = binary.endsWith('.js')
+    const wrapper = process.platform !== 'win32' && binary.endsWith('.js')
     if (wrapper) env.ELECTRON_RUN_AS_NODE = '1'
     child = launch(wrapper ? process.execPath : binary, wrapper ? [binary, ...args] : args, {
-      cwd: home, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
+      cwd: home, env, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
     })
     exited = new Promise(resolve => child.once('close', resolve))
     child.on('error', () => close(new Error(MISSING)))

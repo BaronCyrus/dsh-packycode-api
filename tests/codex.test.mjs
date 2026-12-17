@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -102,7 +103,70 @@ test('Codex selects only gated GPT groups and absolute executables', () => {
   assert.equal(usesCodexCli(undefined), false)
   assert.equal(locateCodex({ platform: 'linux', home: '/user', env: { PATH: '.:/safe' }, exists: () => true }), '/safe/codex')
   const wrapper = 'C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'
-  assert.equal(locateCodex({ platform: 'win32', env: { Path: 'C:\\npm' }, exists: p => p === wrapper }), wrapper)
+  assert.equal(locateCodex({ platform: 'win32', env: { Path: 'C:\\npm' }, exists: p => p === wrapper }), undefined)
+})
+
+test('a reply reuses the hidden server until idle, session disposal or plugin shutdown', async t => {
+  const children = []
+  const { step, agent, codex } = await setup(t, { launch(program, args, options) {
+    assert.equal(options.windowsHide, true)
+    assert.equal(options.shell, false)
+    assert.deepEqual(options.stdio, ['pipe', 'pipe', 'ignore'])
+    const child = spawn(program, args, options)
+    const closed = new Promise(resolve => child.once('close', resolve))
+    children.push({ child, closed, home: options.cwd })
+    return child
+  } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const idle = 5 * 60_000
+  const first = user('first')
+  const reply = await step([first])
+  assert.equal(data(reply).turns, 1)
+  await codex.endTurn(agent.session.id)
+  t.mock.timers.tick(idle - 1)
+  assert.equal(data(await step([first, reply.message(), user('next')])).turns, 2)
+  t.mock.timers.tick(idle - 1)
+  assert.equal(children.length, 1)
+  assert.equal(children[0].child.killed, false)
+  assert.equal(codex.stats().live, 1)
+  t.mock.timers.tick(1)
+  assert.equal(codex.stats().live, 0)
+  await children[0].closed
+  assert.equal(data(await step([user('new session')])).turns, 1)
+  await codex.closeSession(agent.session.id, true)
+  assert.equal(codex.stats().live, 0)
+  assert.equal(existsSync(children[1].home), false)
+  assert.equal(data(await step([user('last session')])).turns, 1)
+  await codex.close()
+  assert.equal(children.length, 3)
+  for (const { child, home } of children) {
+    assert.ok(child.exitCode !== null || child.signalCode !== null)
+    assert.equal(existsSync(home), false)
+  }
+})
+
+test('disposing a session waits for a starting title process and leaves other sessions running', async t => {
+  const started = Promise.withResolvers()
+  let otherStarted = false
+  const { step, agent, adapter, codex } = await setup(t, { launch(program, args, options) {
+    const child = spawn(program, args, options)
+    if (otherStarted) child.once('spawn', () => started.resolve({ child, home: options.cwd }))
+    return child
+  } })
+  const other = { sessionId: 'still-open' }
+  const first = user('unrelated')
+  const reply = await step([first], other)
+  assert.equal(data(reply).turns, 1)
+  otherStarted = true
+  const title = dshTitleRequest(['name this conversation'], { model, sessionId: agent.session.id })
+  const running = step(title.messages, title, adapter)
+  const { child, home } = await started.promise
+  await codex.closeSession(agent.session.id, true)
+  assert.ok(child.exitCode !== null || child.signalCode !== null)
+  assert.equal(existsSync(home), false)
+  assert.notEqual((await running).finish.kind, 'stop')
+  assert.equal(codex.stats().live, 1)
+  assert.equal(data(await step([first, reply.message(), user('follow-up')], other)).turns, 2)
 })
 
 test('the isolated app-server and DSH adapter deliver the same two turns to the CLI', async t => {
@@ -329,15 +393,19 @@ test('a missing CLI and unknown groups stop without opening another route', asyn
 })
 
 test('cancelled Codex tool work closes the process and makes replay impossible', async t => {
-  const { step, state } = await setup(t)
+  let child
+  const { step, state, codex } = await setup(t, { launch: (...args) => (child = spawn(...args)) })
   const messages = [user('wait')]
   const controller = new AbortController()
   state.activity = () => controller.abort()
   const running = step(messages, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]) })
   assert.notEqual((await running).finish.kind, 'stop')
   assert.equal(controller.signal.aborted, true)
+  assert.equal(codex.stats().live, 0)
   assert.match((await step(messages)).finish.failure.message, /已停止自动重试/)
   assert.equal(state.processCount, 1)
+  await codex.close()
+  assert.ok(child.exitCode !== null || child.signalCode !== null)
 })
 
 test('Codex permission mapping checks the current preset and forwards structured questions to the initiating agent', async () => {

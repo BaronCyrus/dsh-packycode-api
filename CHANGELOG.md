@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.1
+
+- Windows now launches the native `codex.exe` from the selected npm installation for CLI checks, chats and titles. DSH can hide and close the app-server process directly. The original npm entry remains the update target.
+- Closing a DSH session now also stops its background title process, including one still starting up. Other sessions keep their own processes.
+- The Codex settings card explains how to repair a missing Windows executable using the existing npm installation.
+
 ## 1.8.0
 
 - Removed GPT-6.1 Terra from the model catalog, coverage display and GPT controls following repeated client-policy refusals. Select a supported model to continue an existing Terra conversation. The plugin leaves the saved conversation unchanged.

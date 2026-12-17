@@ -139,6 +139,16 @@ test('unverified Codex path and failed update offer an explanation without showi
   assert.ok(card.findByProps({ 'aria-label': zh.codexCustomPath }).props.disabled)
 })
 
+test('the Windows npm card explains a missing native executable and offers repair through npm', async t => {
+  const codex = { installed: true, source: 'npm', issue: 'missing-executable', writable: true,
+    updateCommand: 'npm install -g @openai/codex@latest --include=optional', install: { state: 'idle' } }
+  const view = await page(t, INSTALLED, { codex })
+  const card = view.codexCard()
+  assert.ok(text(card).includes(zh.codexMissingExe))
+  assert.ok(text(card).includes(codex.updateCommand))
+  assert.equal(card.findAll(node => node.type === 'button' && text(node) === zh.codexUpdate).length, 1)
+})
+
 test('the CLI card shows the installed CLI and its sessions, with no route to choose', async t => {
   const view = await page(t, INSTALLED)
   const content = text(view.card())

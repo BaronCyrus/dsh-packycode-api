@@ -1090,6 +1090,7 @@ function CodexCliCard({ call, t }) {
       {cli.path && <span className="pkc-meta">{t('cliPath')} <span className="pkc-mono">{cli.path}</span></span>}
       {cli.processes && <span className="pkc-meta">{fill(t('cliProcesses'), cli.processes)}</span>}
       {issue && <p className="pkc-error" role="alert">{t(issue === 'unsupported' ? 'codexUnsupported'
+        : issue === 'missing-executable' ? 'codexMissingExe'
         : issue === 'broken' ? 'codexUnverified' : 'codexInvalidPath')}</p>}
       {!cli.installed && !configured && !issue && <div className="pkc-split">
         <Button variant="primary" disabled={busy} onClick={install}>{running ? t('cliInstalling') : t('codexInstall')}</Button>

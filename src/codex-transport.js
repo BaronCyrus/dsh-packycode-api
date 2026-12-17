@@ -72,7 +72,9 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     if (entry.id && sessions.get(entry.id) === entry) sessions.delete(entry.id)
     if (entry.id && entry.pendingUser && entry.turn?.ranTool) interrupted.set(entry.id, entry.pendingUser)
     entry.controller.abort()
-    const closing = Promise.resolve(entry.cli?.close()).catch(() => {})
+    // The process can already exist while initialize/thread/start is pending.
+    // Wait for openCodexSession to finish its abort cleanup in that case.
+    const closing = Promise.resolve(entry.cli ?? entry.opening).then(cli => cli?.close()).catch(() => {})
     cleanups.add(closing)
     void closing.finally(() => cleanups.delete(closing))
     return closing
@@ -160,10 +162,12 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         entry.version = located?.version
         entry.revision = revision?.()
         startup.throwIfAborted()
-        entry.cli = await open({
+        entry.opening = open({
           binary: located?.path ?? located, apiKey, model: model.id, contextWindow: model.contextWindow, effort,
           serviceTier, cwd: tools ? request.cwd : undefined, tools, sandbox, signal: startup, ...observers(entry),
         }, launch)
+        entry.cli = await entry.opening
+        entry.opening = undefined
         if (startup.aborted) { await entry.cli.close(); startup.throwIfAborted() }
         opened++
       } else if (!continuation) continued++
@@ -228,12 +232,14 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       if (entry?.turn || entry?.busy) return dispose(entry)
     },
     closeSession(id, forget = false) {
-      const closed = dispose(sessions.get(String(id)))
-      if (forget) {
-        interrupted.delete(String(id))
-        plans.delete(String(id))
-      }
-      return closed
+      const session = String(id)
+      if (!forget) return dispose(sessions.get(session))
+      // Titles and other one-shot requests belong to the session but do not
+      // occupy its reusable chat slot. Dispose them only when the session ends.
+      const closed = [...live].filter(entry => entry.session === session).map(dispose)
+      interrupted.delete(session)
+      plans.delete(session)
+      return Promise.all(closed)
     },
     async close() {
       for (const entry of live) dispose(entry)

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { createCliLatestReader, locateNpm } from './cli-npm.js'
-import { codexEnvironment, locateCodex } from './codex-binary.js'
+import { CODEX_NPM_ENTRY, codexEnvironment, codexExecutable, locateCodexEntry } from './codex-binary.js'
 import { pathFor } from './locate.js'
 import { compareSemver, parseSemver } from './semver.js'
 
@@ -15,7 +15,6 @@ const execute = promisify(execFile)
 export const CODEX_NPM_LATEST_URL = 'https://registry.npmjs.org/@openai/codex/latest'
 const INSTALL = ['install', '-g', '@openai/codex@latest', '--include=optional', '--ignore-scripts']
 const COMMANDS = { npm: 'npm ' + INSTALL.join(' '), brew: 'brew upgrade --cask codex', native: 'codex update' }
-const NPM_ENTRY = /[\\/]node_modules[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/iu
 const TTL = 5 * 60_000
 const problem = code => Object.assign(new Error('Codex CLI management failed'), { managementCode: code })
 
@@ -34,7 +33,7 @@ export function codexConfiguredPath(value, platform = process.platform) {
   if (platform === 'win32' && /^codex\.cmd$/iu.test(path.basename(file))) {
     return path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
   }
-  if (NPM_ENTRY.test(file) || /^codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:musl|gnu)|pc-windows-msvc))?(?:\.exe)?$/iu.test(path.basename(file))) return file
+  if (CODEX_NPM_ENTRY.test(file) || /^codex(?:-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:musl|gnu)|pc-windows-msvc))?(?:\.exe)?$/iu.test(path.basename(file))) return file
 }
 
 function failureCode(error) {
@@ -48,12 +47,12 @@ function failureCode(error) {
 
 /** Detect locally without fetching a catalog or exposing the interactive Codex home. */
 export function createCodexCliManager({
-  explicitPath = () => '', platform = process.platform, env = process.env, home = homedir(),
+  explicitPath = () => '', platform = process.platform, arch = process.arch, env = process.env, home = homedir(),
   exists = existsSync, realpath = realpathSync, run = execute, now = Date.now,
   latestReader = createCliLatestReader({ url: CODEX_NPM_LATEST_URL }),
 } = {}) {
   const path = pathFor(platform)
-  const location = { platform, home, env, exists }
+  const location = { platform, arch, home, env, exists, realpath }
   const lifetime = new AbortController()
   let detection, inFlight, job, saving = false, revision = 0
   let installation = { state: 'idle' }
@@ -61,7 +60,7 @@ export function createCodexCliManager({
   const resolve = file => { try { return realpath(file) } catch { return file } }
   function source(file) {
     const target = resolve(file)
-    if (NPM_ENTRY.test(target)) return 'npm'
+    if (CODEX_NPM_ENTRY.test(file) || CODEX_NPM_ENTRY.test(target)) return 'npm'
     if (platform === 'darwin' && target.includes('/Caskroom/codex/')) return 'brew'
     return 'native'
   }
@@ -106,12 +105,14 @@ export function createCodexCliManager({
   }
   async function probe(pin) {
     if (pin === undefined) return { installed: false, issue: 'invalid-path' }
-    let file = pin || locateCodex(location)
-    if (!file && !pin) {
-      try { file = await npmBinary(npm()) } catch { /* absent npm or prefix */ }
+    let entry = pin || locateCodexEntry(location)
+    if (!entry && !pin) {
+      try { entry = await npmBinary(npm()) } catch { /* absent npm or prefix */ }
     }
-    if (!file || !exists(file)) return { installed: false, ...(pin ? { issue: 'missing-path' } : {}) }
-    const value = { installed: true, path: file, source: source(file) }
+    if (!entry || !exists(entry)) return { installed: false, ...(pin ? { issue: 'missing-path' } : {}) }
+    const file = codexExecutable(entry, location)
+    const value = { installed: true, entry, path: file ?? entry, source: source(entry) }
+    if (!file) return { ...value, issue: value.source === 'npm' ? 'missing-executable' : 'invalid-path' }
     try {
       const { stdout } = await command(file, ['--version'])
       const version = parseCodexVersion(stdout)
@@ -124,7 +125,8 @@ export function createCodexCliManager({
   function detect({ force = false } = {}) {
     const pin = configured()
     if (!force && detection && detection.pin === pin && now() - detection.checkedAt < TTL
-      && detection.version && exists(detection.path)) return Promise.resolve(detection)
+      && detection.version && exists(detection.path)
+      && (detection.entry === detection.path || exists(detection.entry))) return Promise.resolve(detection)
     if (inFlight?.pin === pin) return inFlight.pending
     const pending = probe(pin).then(value => {
       const result = { ...value, pin, checkedAt: now() }
@@ -148,10 +150,10 @@ export function createCodexCliManager({
     } else if (before.source === 'native') {
       await command(before.path, ['update'], true)
     } else {
-      const program = npm(before.path)
-      if (before.path) {
+      const program = npm(before.entry)
+      if (before.entry) {
         const target = await npmBinary(program)
-        if (!target || resolve(target) !== resolve(before.path)) throw problem('different-prefix')
+        if (!target || path.relative(resolve(target), resolve(before.entry)) !== '') throw problem('different-prefix')
       }
       await command(program, INSTALL, true)
     }
@@ -203,6 +205,7 @@ export function createCodexCliManager({
     async binary() {
       if (job) throw new Error('Codex CLI 正在安装或更新，请稍后重试。 / Codex CLI maintenance in progress.')
       const result = await detect()
+      if (result.issue === 'missing-executable') throw new Error('npm 安装缺少对应架构的 codex.exe，请在 PackyCode 设置中更新 Codex CLI。 / Update Codex CLI to restore the Windows executable.')
       if (result.pin !== configured() || result.issue || !result.version) throw new Error('找不到可用的 Codex CLI，请在设置 → PackyCode → Codex CLI 安装、更新或检查路径。 / Check the Codex CLI in PackyCode settings.')
       return { path: result.path, version: result.version }
     },
