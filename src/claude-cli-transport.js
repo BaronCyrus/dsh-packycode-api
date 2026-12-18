@@ -22,14 +22,14 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 
 import { CLAUDE_MIN_VERSION, DEFAULT_CLAUDE_CONFIG_DIR, isClaudeCliOutdated } from './claude-binary.js'
 import { completedClaudeReply } from './claude-completed-reply.js'
 import { CLI_PROJECT_DIR_NAME, errorResponse, PLAN_TOOL, responseFingerprint, startClaudeCliSession, toolResultText } from './claude-cli-session.js'
 import { buildTranscript, contentBlocks, toCliHistory, withoutCacheControl } from './claude-transcript.js'
-import { CLI_MARK, CLI_OUTDATED, CLI_UNAVAILABLE, GROUPS_UNREAD } from './failures.js'
+import { CLI_MARK, CLI_OUTDATED, CLI_STARTUP_FAILED, CLI_UNAVAILABLE, GROUPS_UNREAD } from './failures.js'
 
 /** Live processes kept at once; the least recently used one goes first. */
 export const MAX_LIVE_CLI_SESSIONS = 8
@@ -353,14 +353,22 @@ export function createClaudeCliTransport({
   }, SWEEP_MS)
   sweep.unref?.()
 
-  /** The session's own directory when it exists; otherwise a neutral one. */
-  const workingDirectory = async cwd => {
-    if (typeof cwd === 'string' && cwd !== '') {
-      try { if ((await stat(cwd)).isDirectory()) return cwd } catch { /* gone or unreadable */ }
+  // Claude records the physical cwd. Use that same directory for the child,
+  // its session identity, rebuilt history and the completed-reply check.
+  const workingDirectory = async (cwd, oneShot) => {
+    if (cwd !== undefined && cwd !== '') {
+      if (typeof cwd === 'string' && isAbsolute(cwd)) {
+        try {
+          const path = await realpath(cwd)
+          if ((await stat(path)).isDirectory()) return path
+        } catch { /* unavailable */ }
+      }
+      // Never let a tool run in the scratch directory in place of a project.
+      if (!oneShot) return undefined
     }
     const fallback = join(configDir, 'workspace')
     await mkdir(fallback, { recursive: true })
-    return fallback
+    return realpath(fallback)
   }
 
   /** Resolve the binary, refuse an outdated CLI, and start a process. */
@@ -378,7 +386,7 @@ export function createClaudeCliTransport({
       configDir,
       baseUrl: meta.baseUrl,
       apiKey: meta.apiKey,
-      cwd: await workingDirectory(meta.cwd),
+      cwd: meta.cwd,
       logger,
       ...options,
       ...(spawnImpl === undefined ? {} : { spawnImpl }),
@@ -395,10 +403,14 @@ export function createClaudeCliTransport({
    * message, and otherwise a new one rebuilt from DSH's history.
    */
   const prepareStart = async (key, request, meta) => {
-    const record = remembered.get(key)
+    const previous = remembered.get(key)
+    const moved = previous?.workspaceHash !== undefined && previous.workspaceHash !== meta.workspaceHash
+    const record = moved ? undefined : previous
     const { index, answer, results, other, onlyUsers } = splitAtLastAnswer(request.messages)
     const midTurn = results.size > 0 && answer !== undefined
       && contentBlocks(answer.content).some(block => block?.type === 'tool_use' && results.has(block.id))
+    // A pending tool result cannot authorize continuing in another project.
+    if (moved && midTurn && other.length === 0) return { moved: true }
     // Inside a turn the CLI continues on its own, unless the user added a
     // note: then the note is its next message.
     const continues = midTurn && other.length === 0
@@ -413,7 +425,7 @@ export function createClaudeCliTransport({
       || (record.recovered && record.history.hash === request.history.input.hash)
     )) {
       const completed = await completedClaudeReply({
-        store, sessionId: record.cli, cwd: await workingDirectory(meta.cwd),
+        store, sessionId: record.cli, cwd: meta.cwd,
         model: request.model, answer, results, apiKey: meta.apiKey,
       })
       if (completed !== undefined) return { cliSessionId: record.cli, completed }
@@ -431,7 +443,7 @@ export function createClaudeCliTransport({
     const kept = request.messages.slice(0, index + 1)
     if (midTurn) kept.push({ role: 'user', content: [...results.values()] })
     await mkdir(store, { recursive: true, mode: 0o700 })
-    await writeFile(join(store, `${cliSessionId}.jsonl`), buildTranscript(toCliHistory(kept), { sessionId: cliSessionId, cwd: await workingDirectory(meta.cwd), model: request.model, version: version() }), { mode: 0o600 })
+    await writeFile(join(store, `${cliSessionId}.jsonl`), buildTranscript(toCliHistory(kept), { sessionId: cliSessionId, cwd: meta.cwd, model: request.model, version: version() }), { mode: 0o600 })
     rebuilt += 1
     return { cliSessionId, resume: true, continues, input }
   }
@@ -464,14 +476,20 @@ export function createClaudeCliTransport({
     // DSH sends a title's input under a source of its own, not `user`, but it
     // holds only what the user said: it is the conversation to name, kept whole.
     const userText = meta.purpose === 'session-title' ? undefined : meta.userText
-    const request = describeRequest(body, { apiKey: meta.apiKey, baseUrl, cwd: meta.cwd, userText })
-    const context = { ...meta, baseUrl }
     const mode = meta.permissionMode ?? DEFAULT_PERMISSION_MODE
     try {
+      const oneShot = meta.purpose !== undefined || !Array.isArray(body?.tools) || !body.tools.length
+      const cwd = meta.purpose === 'compaction' ? undefined : await workingDirectory(meta.cwd, oneShot)
+      const request = describeRequest(body, { apiKey: meta.apiKey, baseUrl, cwd, userText })
       if (meta.purpose === 'compaction') return textResponse(request.model, compactionSummary(request.messages))
+      if (!cwd) {
+        evict(meta.sessionId, 'workspace unavailable')
+        return errorResponse(400, `${CLI_STARTUP_FAILED} workspace`, CLI_STARTUP_FAILED)
+      }
+      const context = { ...meta, baseUrl, cwd }
       // A title, or a request that offers no tools and so is no agent's step
       // (Auto review asking with the session's model): one answer, no tools.
-      if (meta.purpose !== undefined || !(Array.isArray(body?.tools) && body.tools.length > 0)) {
+      if (oneShot) {
         const session = await open({ model: request.model, oneShot: true }, context)
         oneShots.add(session)
         const text = meta.purpose === 'session-title' ? titlePrompt(request) : questionPrompt(request)
@@ -490,10 +508,13 @@ export function createClaudeCliTransport({
         }
       }
       if (entry !== undefined) evict(key, 'superseded')
-      const start = await prepareStart(key, request, context)
+      const workspaceHash = createHash('sha256').update(cwd).digest('hex')
+      const start = await prepareStart(key, request, { ...context, workspaceHash })
+      if (start.moved) return errorResponse(400, `${CLI_STARTUP_FAILED} workspace-changed`, CLI_STARTUP_FAILED)
+      const identity = { cli: start.cliSessionId, workspaceHash }
       if (start.completed !== undefined) {
         init?.signal?.throwIfAborted()
-        remembered.set(key, { cli: start.cliSessionId, last: responseFingerprint({ text: start.completed }),
+        remembered.set(key, { ...identity, last: responseFingerprint({ text: start.completed }),
           history: request.history.input, recovered: true })
         return textResponse(request.model, start.completed)
       }
@@ -506,9 +527,9 @@ export function createClaudeCliTransport({
         continues: start.continues,
         permissionMode: mode,
         nestedPermission: prompt => nestedPermission?.(key, prompt),
-        onServed: served => remembered.set(key, { cli: start.cliSessionId, last: served.fingerprint, history: served.history }),
+        onServed: served => remembered.set(key, { ...identity, last: served.fingerprint, history: served.history }),
       }, context)
-      if (remembered.get(key)?.cli !== start.cliSessionId) remembered.set(key, { cli: start.cliSessionId })
+      if (remembered.get(key)?.cli !== start.cliSessionId) remembered.set(key, identity)
       live.set(key, { session, signature: request.signature, touched: now() })
       while (live.size > maxLive) {
         const [oldest] = [...live.entries()].filter(([candidate, value]) => candidate !== key && !['streaming', 'awaiting-tools'].includes(value.session.state)).sort((left, right) => left[1].touched - right[1].touched)

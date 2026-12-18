@@ -77,21 +77,23 @@ export function buildCliArgs({ model, effort, permissionMode = 'default', cliSes
  * The child's environment: the request's endpoint and key, an isolated CLI
  * home, retries and fallbacks handed back to DSH, and nothing inherited that
  * would authenticate another account or redirect the request.
- * @param options - endpoint, key, CLI home, output cap, whether the open turn
+ * @param options - endpoint, key, CLI home, working directory, output cap, whether the open turn
  *   is continued, whether the process is tool-less, and the parent environment.
  * @returns the environment for the child process.
  */
-export function buildCliEnvironment({ baseUrl, apiKey, configDir, maxTokens, continues = false, oneShot = false, parent = process.env }) {
+export function buildCliEnvironment({ baseUrl, apiKey, configDir, cwd, maxTokens, continues = false, oneShot = false, parent = process.env }) {
   if (typeof apiKey !== 'string' || apiKey === '') throw new Error('Claude Code CLI has no PackyCode API key to run with')
   const env = {}
   for (const [name, value] of Object.entries(parent ?? {})) {
     // The user's own Claude configuration must not reach this process: an
     // ambient key, OAuth token, model or base URL would override ours.
-    if (/^(?:ANTHROPIC_|CLAUDE_|CLAUDECODE|AWS_BEARER_TOKEN_BEDROCK|MCP_|MAX_MCP_|DISABLE_|ENABLE_)/iu.test(name)) continue
+    if (/^(?:PWD$|ANTHROPIC_|CLAUDE_|CLAUDECODE|AWS_BEARER_TOKEN_BEDROCK|MCP_|MAX_MCP_|DISABLE_|ENABLE_)/iu.test(name)) continue
     if (value !== undefined) env[name] = value
   }
   return {
     ...env,
+    // spawn's cwd does not update the inherited shell variable.
+    ...(cwd ? { PWD: cwd } : {}),
     ANTHROPIC_BASE_URL: baseUrl,
     ANTHROPIC_AUTH_TOKEN: apiKey,
     CLAUDE_CONFIG_DIR: configDir,
@@ -666,7 +668,7 @@ export async function startClaudeCliSession({
     const program = await binary()
     const command = resolveSpawnCommand(program, { platform })
     const args = buildCliArgs({ model, effort, permissionMode, cliSessionId, resume, oneShot })
-    const env = withProgramDirOnPath(buildCliEnvironment({ baseUrl, apiKey, configDir, maxTokens, continues, oneShot, parent: parentEnv }), program, platform)
+    const env = withProgramDirOnPath(buildCliEnvironment({ baseUrl, apiKey, configDir, cwd, maxTokens, continues, oneShot, parent: parentEnv }), program, platform)
     child = spawnImpl(command.command, [...command.args, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   } catch (error) {
     await dispose('could not start')

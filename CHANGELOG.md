@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.7
+
+- Use the resolved project directory for Claude Code CLI launches, `PWD`, history rebuilds and saved replies. Opening a workspace through a symbolic link no longer prevents recovery of a completed tool turn.
+- Stop tool execution when a specified directory is unavailable. A change of workspace after a tool call requires a new user message before continuing in the new directory.
+
 ## 1.8.6
 
 - Fixed a Claude Code CLI session waiting for input after a tool had finished and the CLI had saved its answer before DSH could display it. The plugin verifies the session, history, workspace, model and tool receipts before delivering the saved final text, without repeating the tool or sending another model request.

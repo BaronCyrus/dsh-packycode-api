@@ -205,7 +205,16 @@ export const classifyCliOutdated = message => typeof message === 'string' && mes
  * stderr nor arbitrary upstream messages are safe to quote in diagnostics. */
 export function explainCliStartupFailure(message) {
   if (typeof message !== 'string' || !message.includes(CLI_STARTUP_FAILED)) return
-  const [marker, stage, reason, seconds, stdout, stderr, processState] = relayedMessage(message).split(' ')
+  const detail = relayedMessage(message)
+  if (detail === `${CLI_STARTUP_FAILED} workspace`) {
+    return 'Claude Code CLI 无法访问当前会话的工作目录。请检查目录是否存在并可访问，再继续。'
+      + ' / Claude Code CLI cannot access the session workspace. Check the directory and its permissions.'
+  }
+  if (detail === `${CLI_STARTUP_FAILED} workspace-changed`) {
+    return '工具执行后工作目录已改变，Claude Code CLI 已停止续接。请核对原目录中的修改，再发送新消息。'
+      + ' / The workspace changed after a tool ran. Check the original directory before sending a new message.'
+  }
+  const [marker, stage, reason, seconds, stdout, stderr, processState] = detail.split(' ')
   if (marker !== CLI_STARTUP_FAILED) return
   const phases = { start: '启动', resume: '恢复会话', 'resume-tools': '恢复工具结果', 'one-shot': '启动单次请求' }
   if (!Object.hasOwn(phases, stage) || !/^\d{1,5}$/u.test(seconds)

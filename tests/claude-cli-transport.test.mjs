@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -63,7 +63,7 @@ async function harness(t, script, { env = {}, binary, version = () => '2.1.295',
   const dir = await mkdtemp(join(tmpdir(), 'packy-fake-agent-'))
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'packy-fake-workspace-')))
   await writeFile(join(dir, 'script.json'), JSON.stringify(script))
-  const state = { preset, planActive, approvals: [], questions: [], toolResults: [], approve, answer }
+  const state = { workspace, preset, planActive, approvals: [], questions: [], toolResults: [], approve, answer }
   const spawned = []
   let bridge
   const transport = createClaudeCliTransport({
@@ -97,7 +97,7 @@ async function harness(t, script, { env = {}, binary, version = () => '2.1.295',
   const adapter = createRouteAdapter({
     ring, fallbackSessionId: 'cli-fixture',
     keys: { active: () => ring.activeKey(), forRequest: (_model, key) => requestKey ?? key, onKeyFailure: (kind, _message, key) => failures.push({ kind, key }), awaitGroups: async () => {} },
-    resolveWorkingDirectory: () => workspace,
+    resolveWorkingDirectory: () => state.workspace,
     claudeCli: {
       followsGroups: () => false,
       choose: () => true,
@@ -495,7 +495,10 @@ test('a new process resumes the same Claude Code session by id; a history it doe
   // continuation upgrades it without throwing away the native CLI session.
   const storePath = join(first.dir, 'home', 'dsh-sessions.json')
   const previous = JSON.parse(await readFile(storePath, 'utf8'))
-  for (const record of Object.values(previous.sessions)) delete record.history
+  for (const record of Object.values(previous.sessions)) {
+    delete record.history
+    delete record.workspaceHash
+  }
   await writeFile(storePath, JSON.stringify(previous))
   const again = createClaudeCliTransport({
     binary: async () => '/fixture/bin/claude', configDir: join(first.dir, 'home'), version: () => '2.1.295',
@@ -518,6 +521,8 @@ test('a new process resumes the same Claude Code session by id; a history it doe
   messages.push(user('是什么？'))
   const resumed = await stepAgain(messages)
   assert.equal(text(resumed), '是 TEAL。')
+  const upgraded = JSON.parse(await readFile(storePath, 'utf8'))
+  assert.match(Object.values(upgraded.sessions)[0].workspaceHash, /^[a-f0-9]{64}$/u)
   // An edited first message: Claude Code's session does not hold this history.
   const edited = [user('记住 PLUM'), { role: 'assistant', content: [{ type: 'text', text: '记住了 PLUM。' }], source: { kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-5' } }, user('现在呢？')]
   const rebuilt = await stepAgain(edited)
@@ -716,12 +721,89 @@ test('a silent interrupted-turn resume after a real Write reports the phase and 
   assert.deepEqual(failures, [])
 })
 
-test('a finished native reply after Write can be delivered once DSH catches up, without resubmitting work', async t => {
+test('the CLI can use an isolated working directory when DSH supplies none, but never substitutes it for an invalid project', async t => {
+  const { step, state, dir, spawned, failures } = await harness(t, [{ blocks: [{ type: 'text', text: 'ok' }] }])
+  for (const cwd of [join(dir, 'unavailable'), join(dir, 'script.json'), 'relative']) {
+    state.workspace = cwd
+    const failed = await step([user('read the project')])
+    assert.equal(failed.finish.failure?.code, 'PI_AI_ERROR')
+    assert.match(failed.finish.failure.message, /无法访问当前会话的工作目录/u)
+    assert.ok(!failed.finish.failure.message.includes(dir))
+  }
+  assert.equal(spawned.length, 0)
+  assert.deepEqual(failures, [])
+  state.workspace = undefined
+  assert.equal(text(await step([user('hello')])), 'ok')
+  assert.equal(spawned[0].options.cwd, await realpath(join(dir, 'home', 'workspace')))
+})
+
+test('moving a project link cannot continue pending tools in a different project', async t => {
+  const write = { type: 'tool_use', id: 'toolu_move', name: 'Write', input: { file_path: 'note.txt', content: 'original' } }
+  const { step, runTools, state, dir, workspace, spawned, failures, transport } = await harness(t, [
+    { blocks: [write] }, { delayMs: 3000, blocks: [{ type: 'text', text: 'late' }] },
+  ])
+  const next = join(dir, 'another project')
+  const link = join(dir, 'project link')
+  await mkdir(next)
+  await symlink(workspace, link, 'junction')
+  state.workspace = link
+  const messages = [user('write a note')]
+  const action = await step(messages)
+  messages.push(replay(action), ...await runTools(action))
+  await unlink(link)
+  await symlink(next, link, 'junction')
+  const stopped = await step(messages)
+  assert.equal(stopped.finish.failure?.code, 'PI_AI_ERROR')
+  assert.match(stopped.finish.failure.message, /工作目录已改变/u)
+  assert.equal(spawned.length, 1)
+  assert.equal(transport.stats().live, 0)
+  assert.equal(await readFile(join(workspace, 'note.txt'), 'utf8'), 'original')
+  await assert.rejects(readFile(join(next, 'note.txt')), { code: 'ENOENT' })
+  assert.deepEqual(failures, [])
+  messages.push(user('use the new project'))
+  assert.equal((await step(messages)).finish.kind, 'stop')
+  assert.equal(transport.stats().rebuilt, 1)
+  assert.equal(spawned[1].options.cwd, await realpath(next))
+  assert.equal(spawned[1].options.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN, undefined)
+  await assert.rejects(readFile(join(next, 'note.txt')), { code: 'ENOENT' })
+})
+
+test('aliases share a process, while a new user turn after changing projects rebuilds in the new cwd', async t => {
+  const { state, dir, workspace, converse, spawned, log, transport } = await harness(t, [
+    { blocks: [{ type: 'text', text: 'one' }] }, { blocks: [{ type: 'text', text: 'two' }] },
+    { blocks: [{ type: 'text', text: 'three' }] },
+  ], { env: { PWD: '/wrong', Pwd: '/also-wrong' } })
+  const messages = [user('one')]
+  await converse(messages)
+  state.workspace = join(dir, '项目 alias')
+  await symlink(workspace, state.workspace, 'junction')
+  messages.push(user('two'))
+  await converse(messages)
+  assert.equal(spawned.length, 1)
+  assert.equal(spawned[0].options.env.PWD, workspace)
+  assert.equal(spawned[0].options.env.Pwd, undefined)
+  state.workspace = join(dir, 'second')
+  await mkdir(state.workspace)
+  messages.push(user('three'))
+  await converse(messages)
+  const starts = (await log()).filter(e => e.kind === 'start')
+  assert.equal(starts.length, 2)
+  assert.notEqual(starts[0].sessionId, starts[1].sessionId)
+  assert.equal(starts[1].cwd, await realpath(state.workspace))
+  assert.equal(transport.stats().rebuilt, 1)
+  assert.equal((await readFile(join(dir, 'home', 'dsh-sessions.json'), 'utf8')).includes('second'), false)
+})
+
+for (const linked of [false, true]) test('a finished native reply after Write is delivered without resubmitting work' + (linked ? ' through a project link' : ''), async t => {
   const write = { type: 'tool_use', id: 'toolu_done', name: 'Write', input: { file_path: 'note.txt', content: 'once' } }
-  const { step, runTools, log, workspace, useKey, dir, transport } = await harness(t, [
+  const { step, runTools, log, workspace, useKey, dir, transport, state } = await harness(t, [
     { blocks: [write] }, { blocks: [{ type: 'text', text: 'saved' }] },
     { blocks: [{ type: 'text', text: 'follow-up' }] },
   ])
+  if (linked) {
+    state.workspace = join(dir, 'project link')
+    await symlink(workspace, state.workspace, 'junction')
+  }
   const messages = [user('write the note')]
   const action = await step(messages)
   messages.push(replay(action), ...await runTools(action))
