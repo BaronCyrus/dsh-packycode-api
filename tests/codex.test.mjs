@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { BlockAssembler, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 
 import { CODEX_TOOL, codexAccess, createCodexBridge } from '../src/codex-agent.js'
 import { codexFailureFacts, locateCodex, openCodexSession } from '../src/codex-app-server.js'
 import { createCodexTransport } from '../src/codex-transport.js'
+import { transientCodexFailure } from '../src/codex-recovery.js'
 import { usesCodexCli } from '../src/gpt-fast-mode.js'
 import { createKeyChooser } from '../src/key-chooser.js'
 import { PackyCodeKeyRing } from '../src/key-ring.js'
@@ -60,6 +62,7 @@ async function setup(t, { locate = () => binary, launch } = {}) {
   }
   const keys = createKeyChooser({ ring, groups })
   const adapter = createRouteAdapter({
+    getRouteSettings: () => ({ maxRetries: state.maxRetries }),
     ring, keys, codex, resolveWorkingDirectory: () => state.cwd ?? cwd, getGptFastMode: () => state.fast, getGptContextWindow: () => state.window ?? '272k',
   })
   const http = []
@@ -319,6 +322,7 @@ test('CLI refusals and fragmented secrets stay out of logs and cannot rotate or 
   assert.equal(result.finish.kind, 'error')
   assert.equal(result.finish.failure.code, 'PI_AI_ERROR')
   assert.match(result.finish.failure.message, /官方 Codex CLI/)
+  assert.match(result.finish.failure.message, /诊断信息/)
   assert.match(result.finish.failure.message, /Request ID 01M4Q6FJ05BX8Z4SWZ01RXSNSS/)
   assert.deepEqual(state.failure, { status: 403, policy: true, requestId: '01M4Q6FJ05BX8Z4SWZ01RXSNSS' })
   assert.equal(JSON.stringify(result).includes(key), false)
@@ -524,10 +528,12 @@ test('per-session 403 records separate policy, plan and unknown refusals from re
     const failed = await step([user(text)])
     assert.equal(failed.finish.failure.code, 'PI_AI_ERROR')
     assert.equal(metadata().at(-1).kind, kind)
+    assert.equal(codex.stats().live, 0)
     assert.ok(!failed.finish.failure.message.includes(key))
   }
   await step([user('unfinished')])
   assert.equal(metadata().at(-1).stage, 'tool-started')
+  assert.equal(codex.stats().live, 0)
   const messages = [user('interrupted')]
   state.fast = true
   const start = await step(messages, { reasoningEffort: 'low' })
@@ -540,7 +546,8 @@ test('per-session 403 records separate policy, plan and unknown refusals from re
   const log = JSON.stringify(metadata())
   for (const value of [key, agent.session.id, 'cat measurement.txt', 'private', binary]) assert.ok(!log.includes(value))
   assert.equal((await ring.list()).keys.some(k => k.disabled), false)
-  assert.equal(codex.stats().live, 0)
+  assert.equal(codex.hasPendingTurn(agent.session.id), false)
+  assert.equal(codex.stats().live, 1)
 })
 
 test('path revision takes effect at the next user turn and does not interrupt a tool receipt', async t => {
@@ -697,12 +704,67 @@ test('an interrupted response retains the thread and tool history only for a new
   assert.equal(state.processCount, 1)
 })
 
-test('a cold explicit DSH retry quotes the interrupted task and never resubmits its command', async t => {
-  const { step, receipt, state } = await setup(t)
+test('a policy refusal with an unfinished action closes the thread even after an earlier success', async t => {
+  const { step, receipt, codex } = await setup(t)
+  const messages = [user('partial-refusal')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action))
+  const failed = await step(messages)
+  assert.match(failed.finish.failure.message, /已停止自动重试/)
+  assert.doesNotMatch(failed.finish.failure.message, /线程已保留/)
+  assert.equal(codex.stats().live, 0)
+  assert.equal((await step(messages)).finish.kind, 'error')
+})
+
+test('client refusals after completed tools preserve native results for explicit follow-ups only', async t => {
+  const { step, agent, codex, receipt, state, http, ring } = await setup(t)
+  const messages = []
+  for (const [task, count] of [['policy-after-commands', 4], ['interrupted', 1], ['refusal', 0]]) {
+    messages.push(user(task))
+    for (let i = 0; i < count; i++) {
+      const action = await step(messages)
+      messages.push(action.message(), await receipt(action))
+    }
+    const failed = await step(messages)
+    assert.equal(failed.finish.failure.code, 'PI_AI_ERROR')
+    assert.match(failed.finish.failure.message, /app-server/)
+    assert.match(failed.finish.failure.message, /线程已保留/)
+    assert.equal(failed.finish.failure.message.includes('已完成工具操作'), count > 0)
+    await codex.endTurn(agent.session.id)
+    assert.equal(codex.hasPendingTurn(agent.session.id), false)
+    assert.equal((await step(messages)).finish.kind, 'error', 'unchanged input cannot initiate another turn')
+    assert.equal(state.processCount, 1)
+  }
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.stage, e.threadOrigin, e.retry]), [
+    ['after-tool', 'fresh', false], ['after-tool', 'continued', false], ['before-tool', 'continued', false],
+  ])
+  messages.push(createUserMessage({ content: [], source: { kind: 'retry', rpcId: 'manual-2' } }))
+  const next = data(await step(messages))
+  assert.equal(next.turns, 4)
+  assert.equal(next.input.length, 1)
+  assert.match(next.input[0].text, /Do not repeat/)
+  assert.deepEqual(http, [])
+  assert.ok((await ring.list()).keys.every(k => !k.disabled))
+})
+
+for (const change of ['idle', 'sandbox', 'group', 'key']) test('a manual retry after a policy refusal starts cold after a change to ' + change, async t => {
+  const { step, receipt, state, agent, codex, ring } = await setup(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const messages = [user('interrupted')]
   const action = await step(messages)
   messages.push(action.message(), await receipt(action))
   assert.equal((await step(messages)).finish.kind, 'error')
+  await codex.endTurn(agent.session.id)
+  assert.equal(codex.stats().live, 1)
+  if (change === 'idle') {
+    t.mock.timers.tick(5 * 60_000)
+    assert.equal(codex.stats().live, 0)
+  } else if (change === 'sandbox') state.mode = 'workspace-write'
+  else if (change === 'group') state.groups = ['codex-sale']
+  else {
+    await ring.add('fixture-new-credential', 'second')
+    await ring.select((await ring.list()).keys.find(k => k.label === 'second').id)
+  }
   assert.equal((await step(messages)).finish.kind, 'error')
   assert.equal(state.processCount, 1)
   messages.push(createUserMessage({ content: [], source: { kind: 'retry', rpcId: 'manual-1' } }))
@@ -712,6 +774,23 @@ test('a cold explicit DSH retry quotes the interrupted task and never resubmits 
   assert.match(next.input.at(-1).text, /Do not repeat/)
   assert.equal(next.input.length, 2)
   assert.equal(state.processCount, 2)
+})
+
+test('a refusal before the next tool cannot turn interrupted work back into a new instruction on cold start', async t => {
+  const { step, receipt, agent, codex, state } = await setup(t)
+  const messages = [user('interrupted')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action))
+  assert.equal((await step(messages)).finish.kind, 'error')
+  await codex.closeSession(agent.session.id)
+  messages.push(user('refusal'))
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal(codex.stats().live, 0)
+  const next = data(await step([...messages, user('只核对结果')]))
+  assert.match(next.input[0].text, /Previous run interrupted/)
+  assert.ok(!next.input.some(item => item.text === 'interrupted'))
+  assert.equal(next.input.at(-1).text, '只核对结果')
+  assert.equal(state.processCount, 3)
 })
 
 test('a pending native receipt plus user input cannot cross into HTTP if the key group changes', async t => {
@@ -902,4 +981,289 @@ test('a GPT window change waits for the Codex receipts, then applies to the next
   const last = data(await step([...messages, next.message(), user('another')], {}, large))
   assert.equal(last.contextWindow, 1_050_000)
   assert.equal(codex.stats().opened, 3)
+})
+
+test('all HTTP error shapes retain a structured 403 with a generic terminal frame', async t => {
+  for (const kind of ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']) {
+    const frame = { message: 'Forbidden', codexErrorInfo: { [kind]: { httpStatusCode: 403 } } }
+    assert.deepEqual(codexFailureFacts(frame, key), { status: 403, policy: false })
+    assert.deepEqual(codexFailureFacts({ message: 'Failed', codexErrorInfo: 'other' }, key, frame), { status: 403, policy: false })
+    assert.deepEqual(codexFailureFacts({ message: 'Failed', data: frame }, key), { status: 403, policy: false })
+  }
+  const { step, codex, agent, state } = await setup(t)
+  const failure = await step([user('structured-refusal')])
+  assert.equal(failure.finish.failure.code, 'PI_AI_ERROR')
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.status, e.kind, e.retry]), [[403, 'forbidden', false]])
+  assert.equal(state.processCount, 1)
+})
+
+test('normal chat inherits both CLI defaults and a lower ceiling disables nested HTTP retries', async t => {
+  const limits = []
+  const { step, state, agent } = await setup(t, { launch(program, args, options) {
+    const config = readFileSync(join(options.cwd, 'config.toml'), 'utf8')
+    limits.push(config.split('\n').filter(line => line.includes('_max_retries')))
+    return spawn(program, args, options)
+  } })
+  const messages = [user('first')]
+  messages.push((await step(messages)).message(), user('second'))
+  state.maxRetries = 2
+  messages.push((await step(messages)).message(), user('transient'))
+  state.maxRetries = 0
+  assert.equal((await step(messages)).finish.kind, 'error')
+  state.maxRetries = 100
+  state.plan = true
+  await step([user('plan')])
+  state.plan = false
+  const title = dshTitleRequest(['title'], { model, sessionId: agent.session.id })
+  await step(title.messages, title)
+  const off = ['request_max_retries = 0', 'stream_max_retries = 0']
+  assert.deepEqual(limits, [[], ['request_max_retries = 0', 'stream_max_retries = 2'], off, off, off])
+})
+
+test('successive safe CLI transport retries stay inside the original native turn', async t => {
+  const { step, agent, codex, state } = await setup(t)
+  const answer = data(await step([user('native-network-burst')]))
+  assert.equal(answer.turns, 1)
+  assert.equal(state.processCount, 1)
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.retrySource, e.status, e.attempt, e.outcome]), [
+    ['cli', 503, 1, 'recovered'], ['cli', 502, 2, 'recovered'], ['cli', 504, 3, 'recovered'],
+  ])
+})
+
+test('zero disallows a native retry even if an older CLI ignores the setting', async t => {
+  const { step, agent, codex, state } = await setup(t)
+  state.maxRetries = 0
+  const result = await step([user('native-network-burst')])
+  assert.equal(result.finish.kind, 'error')
+  assert.equal(codex.events(agent.session.id).some(e => e.retry), false)
+  assert.equal(codex.stats().live, 0)
+})
+
+for (const prompt of ['stream-first', 'stream-after-tool']) test('the CLI can recover the same request without repeating the turn: ' + prompt, async t => {
+  const { step, receipt, agent, state, codex, http } = await setup(t)
+  state.mode = 'workspace-write'
+  const messages = [user(prompt)]
+  const first = await step(messages)
+  const after = prompt === 'stream-after-tool'
+  assert.equal(!!first.call, after)
+  const answer = after ? await step([...messages, first.message(), await receipt(first)]) : first
+  assert.equal(answer.answer, 'native success')
+  const events = codex.events(agent.session.id)
+  assert.deepEqual(events.map(e => [e.kind, e.status, e.retrySource, e.outcome, e.toolCount]), [
+    ['client-policy', 403, 'cli', 'recovered', after ? 1 : undefined],
+  ])
+  assert.equal(events[0].requestId, '01M4Q6FJ05BX8Z4SWZ01RXSNSS')
+  assert.ok(!JSON.stringify(events).includes(key))
+  const next = data(await step([...messages, answer.message(), user('followup')]))
+  assert.equal(next.turns, 2)
+  assert.equal(state.processCount, 1)
+  assert.deepEqual(http, [])
+})
+
+for (const prompt of ['stream-bare', 'stream-plan', 'stream-group', 'stream-redistribution', 'stream-abuse', 'stream-partial']) {
+  test('stop the native retry on a terminal denial or partial output: ' + prompt, async t => {
+    const { step, agent, codex, ring, http } = await setup(t)
+    const result = await step([user(prompt)])
+    assert.equal(result.finish.failure.code, 'PI_AI_ERROR')
+    assert.ok(!result.answer.includes('native success'))
+    assert.ok(!JSON.stringify(result).includes(key))
+    assert.deepEqual(codex.events(agent.session.id).map(e => [e.status, e.retry]), [[403, false]])
+    assert.equal(codex.stats().live, 0)
+    assert.ok((await ring.list()).keys.every(k => !k.disabled))
+    assert.deepEqual(http, [])
+  })
+}
+
+for (const [prompt, reason] of [['stream-auth', 'invalid-key'], ['stream-quota', 'quota']]) {
+  test('a stopped CLI retry retains the selected credential failure without forwarding details: ' + prompt, async t => {
+    const { step, agent, codex, ring, http } = await setup(t)
+    const result = await step([user(prompt)])
+    assert.equal(result.finish.kind, 'error')
+    assert.ok(!JSON.stringify(result).includes(key))
+    assert.equal(codex.events(agent.session.id).some(e => e.retry), false)
+    assert.equal(codex.stats().live, 0)
+    assert.deepEqual(http, [])
+    const accounts = (await ring.list()).keys
+    assert.ok(!accounts[0].disabled)
+    assert.equal(accounts[1].disabledReason, reason)
+  })
+}
+
+test('a native retry never gets a second plugin continuation on a later connection failure', async t => {
+  const { step, agent, codex } = await setup(t)
+  assert.equal((await step([user('stream-exhausted')])).finish.kind, 'error')
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.status, e.retrySource, e.outcome]), [
+    [403, 'cli', 'failed'], [503, undefined, undefined],
+  ])
+})
+
+test('retries on one prompt are marked recovered or failed independently', async t => {
+  const { step, codex, agent } = await setup(t)
+  const first = user('retry')
+  const reply = await step([first])
+  const second = await step([first, reply.message(), user('native-then-failed')])
+  assert.equal(second.finish.kind, 'error')
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.status, e.retrySource, e.attempt, e.outcome]), [
+    [503, 'cli', 1, 'recovered'], [503, 'cli', 1, 'failed'], [403, undefined, undefined, undefined],
+  ])
+})
+
+test('an explicit policy error survives an exit before turn/completed without exposing details', async t => {
+  const { step, codex, agent } = await setup(t)
+  const result = await step([user('exit-refusal')])
+  const id = '01M4Q6FJ05BX8Z4SWZ01RXSNSS'
+  assert.ok(result.finish.failure.message.includes(id))
+  const events = codex.events(agent.session.id)
+  assert.deepEqual(events.map(e => [e.status, e.kind, e.requestId, e.retry]), [[403, 'client-policy', id, false]])
+  assert.ok(!JSON.stringify([result, events]).includes(key))
+  assert.equal(codex.stats().live, 0)
+})
+
+for (const prompt of ['echo-first', 'lost-ack', 'end-echo', 'missing-echo', 'foreign-echo', 'missing-refused', 'cancelled-steer']) {
+  test('steer delivery uses the matching user item exactly once: ' + prompt, async t => {
+    const { step, codex, agent, receipt, state } = await setup(t)
+    const messages = [user(prompt)]
+    const action = await step(messages)
+    messages.push(action.message(), await receipt(action), user('private addition'), user('private addition'))
+    const end = await step(messages)
+    const accepted = ['echo-first', 'lost-ack', 'end-echo'].includes(prompt)
+    const events = codex.events(agent.session.id)
+    const steers = events.filter(e => e.kind === 'steering')
+    assert.deepEqual(steers.map(e => [e.submitted, e.confirmed, e.outcome]),
+      [[2, accepted ? 2 : 0, accepted ? 'confirmed' : 'unconfirmed']])
+    assert.equal(codex.events('unrelated').length, 0)
+    assert.ok(!JSON.stringify(events).includes('private addition'))
+    assert.ok(!JSON.stringify(events).includes(agent.session.id))
+    if (accepted) assert.equal(end.finish.kind, 'stop')
+    else {
+      assert.match(end.finish.failure.message, /未确认补充消息/)
+      if (prompt === 'missing-refused') {
+        assert.match(end.finish.failure.message, /网关拒绝/)
+        assert.ok(events.some(e => e.status === 403 && !e.retry))
+      }
+      assert.equal((await step(messages)).finish.kind, 'error')
+    }
+    assert.equal(state.processCount, 1)
+  })
+}
+
+for (const prompt of ['transient', 'after-read', 'recover-steer']) {
+  test('one empty same-thread continuation preserves recorded input and actions: ' + prompt, async t => {
+    const { step, codex, agent, receipt, state, http } = await setup(t)
+    const messages = [user(prompt)]
+    const result = await step(messages, { reasoningEffort: 'low' })
+    const priorTool = prompt !== 'transient'
+    const steered = prompt === 'recover-steer'
+    if (priorTool) {
+      assert.equal(result.finish.kind, 'tool-calls')
+      messages.push(result.message(), await receipt(result))
+      if (steered) messages.push(user('hold the previous note'))
+    }
+    const answer = data(priorTool ? await step(messages) : result)
+    assert.equal(answer.turns, 2)
+    assert.equal(answer.text, prompt)
+    assert.equal(answer.effort, 'low')
+    assert.equal(answer.serviceTier, 'default')
+    assert.deepEqual(answer.notes, steered ? [[{ type: 'text', text: 'hold the previous note' }]] : [])
+    const events = codex.events(agent.session.id)
+    assert.deepEqual(events.filter(e => e.retry).map(e => [e.stage, e.retrySource, e.outcome, e.attempt]), [
+      [priorTool ? 'after-tool' : 'before-tool', 'continuation', 'recovered', 1],
+    ])
+    if (steered) assert.equal(events.find(e => e.kind === 'steering').confirmed, 1)
+    assert.equal(state.processCount, 1)
+    assert.equal(state.failure, undefined)
+    assert.deepEqual(http, [])
+  })
+}
+
+for (const [prompt, status] of [['exhausted', 502], ['then-forbidden', 403]]) {
+  test('a second failure ends recovery and records its own status: ' + prompt, async t => {
+    const { step, codex, agent, state } = await setup(t)
+    const end = await step([user(prompt)])
+    assert.equal(end.finish.kind, 'error')
+    assert.deepEqual(codex.events(agent.session.id).map(e => [e.status, e.retry, e.outcome]), [
+      [503, true, 'failed'], [status, false, undefined],
+    ])
+    assert.equal(state.processCount, 1)
+  })
+}
+
+for (const prompt of ['unrecorded', 'partial', 'inflight', 'after-read']) {
+  test('never auto-continue an uncertain input, answer or side effect: ' + prompt, async t => {
+    const { step, state, receipt, agent, codex } = await setup(t)
+    if (prompt === 'after-read') state.mode = 'workspace-write'
+    const messages = [user(prompt)]
+    const first = await step(messages)
+    const end = first.call ? await step([...messages, first.message(), await receipt(first)]) : first
+    assert.equal(end.finish.kind, 'error')
+    assert.equal(codex.events(agent.session.id).some(e => e.retry), false)
+    assert.equal(state.processCount, 1)
+  })
+}
+
+test('permission changes during the retry delay stop the continuation', async t => {
+  const { step, state, agent, codex, receipt } = await setup(t)
+  const messages = [user('after-read')]
+  const first = await step(messages)
+  messages.push(first.message(), await receipt(first))
+  state.mode = 'workspace-write'
+  const result = await step(messages)
+  assert.equal(result.finish.kind, 'error')
+  assert.equal(codex.events(agent.session.id).some(e => e.retry), false)
+  assert.equal(state.processCount, 1)
+})
+
+test('a later refusal cannot relabel an earlier recovered step or duplicate its receipt', async t => {
+  const { step, agent, codex, receipt } = await setup(t)
+  const messages = [user('recovered-before-refusal')]
+  const action = await step(messages)
+  const end = await step([...messages, action.message(), await receipt(action)])
+  assert.equal(end.finish.kind, 'error')
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.status, e.outcome, e.toolCount]), [
+    [503, 'recovered', undefined], [403, undefined, 1],
+  ])
+})
+
+test('an addition admitted during backoff runs once after recovery, ahead of queued input', async t => {
+  const { step, receipt, agent, codex } = await setup(t)
+  const queued = user('queued')
+  agent.inbox = { nextStep: [], nextTurn: [queued] }
+  const messages = [user('after-read')]
+  const action = await step(messages)
+  messages.push(action.message(), await receipt(action))
+  await delay(30)
+  const answer = await step([...messages, user('late addition')])
+  assert.equal(answer.finish.kind, 'stop')
+  const [recovered, addition] = answer.answer.split('\n\n').map(value => JSON.parse(value))
+  assert.equal(recovered.turns, 2)
+  assert.equal(addition.turns, 3)
+  assert.deepEqual(addition.input, [{ type: 'text', text: 'late addition' }])
+  assert.deepEqual(agent.inbox.nextTurn, [queued])
+  assert.equal(codex.events(agent.session.id).find(e => e.kind === 'steering')?.confirmed, 1)
+})
+
+test('an in-progress native retry is cancelled with the owning session', async t => {
+  const { step, agent, codex } = await setup(t)
+  const input = step([user('retry-running')])
+  const events = () => codex.events(agent.session.id)
+  for (let i = 0; i < 100 && !events().length; i++) await delay(20)
+  assert.equal(events()[0]?.outcome, 'pending')
+  await codex.closeSession(agent.session.id)
+  const result = await input
+  assert.notEqual(result.finish.kind, 'stop')
+  assert.equal(events()[0]?.outcome, 'cancelled')
+  assert.equal(codex.stats().live, 0)
+})
+
+test('transient recovery uses a narrow allowlist even when the terminal frame is generic', () => {
+  const frame = status => ({ codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } } })
+  const generic = { codexErrorInfo: 'other', message: 'Failed' }
+  for (const status of [null, 502, 503, 504]) assert.equal(transientCodexFailure(generic, frame(status), key), true)
+  for (const status of [401, 403, 408, 429, 500, '403', undefined]) assert.equal(transientCodexFailure(generic, frame(status), key), false)
+  for (const message of ['请使用标准 Codex 客户端', 'forbidden', 'usage_not_included', 'quota exhausted', 'HTTP 403']) {
+    assert.equal(transientCodexFailure({ message }, frame(503), key), false)
+  }
+  assert.equal(transientCodexFailure({ message: 'stream disconnected before completion: error sending request' }, null, key), true)
+  assert.equal(transientCodexFailure(frame(502), frame(403), key), false)
+  assert.equal(transientCodexFailure({ message: 'HTTP 503 temporary' }, null, key), false)
 })

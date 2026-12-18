@@ -35,7 +35,11 @@ const isolated = home === process.env.HOME && secret && !config.includes(secret)
   && process.argv.slice(2).join(' ') === 'app-server --listen stdio://'
 const threadId = 'thread_' + process.pid
 let spec, turns = 0, turnId, text, notes = []
+const messages = new Set()
 const event = (method, data) => send({ method, params: { threadId, turnId, ...data } })
+function echo(params, method = 'item/completed', extra = {}) {
+  event(method, { item: { type: 'userMessage', id: 'message', clientId: params.clientUserMessageId }, ...extra })
+}
 function finish(answer, error, usage) {
   if (answer) {
     event('item/agentMessage/delta', { itemId: 'reply', delta: answer.slice(0, 5) })
@@ -55,6 +59,11 @@ function action(index) {
     })
   }
 }
+function failed(status, type = 'responseStreamConnectionFailed') {
+  const error = { message: 'Connection failed', codexErrorInfo: { [type]: { httpStatusCode: status } } }
+  event('error', { willRetry: false, error })
+  event('turn/completed', { turn: { id: turnId, status: 'failed', error: { message: 'Request failed', codexErrorInfo: 'other' } } })
+}
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, id, params, result } = JSON.parse(line)
   if (!method) {
@@ -69,7 +78,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(id, { ...spec, sandbox: { type: mode }, reasoningEffort: spec.config.model_reasoning_effort, thread: { id: threadId, ephemeral: spec.ephemeral } })
   } else if (method === 'turn/steer') {
     if (params.threadId !== threadId || params.expectedTurnId !== turnId
-      || Object.keys(params).sort().join(',') !== 'expectedTurnId,input,threadId') throw Error('Invalid steering target')
+      || !params.clientUserMessageId || Object.keys(params).sort().join(',') !== 'clientUserMessageId,expectedTurnId,input,threadId') throw Error('Invalid steering target')
+    if (messages.has(params.clientUserMessageId)) throw Error('Reused client message ID')
+    messages.add(params.clientUserMessageId)
     if (text === 'closing' || text === 'buffered') {
       send({ id, error: { code: -32600, message: 'no active turn to steer' } })
       if (text === 'closing') finish('original finished')
@@ -80,7 +91,39 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue
     }
     notes.push(params.input)
+    if (text === 'cancelled-steer') {
+      reply(id, { turnId })
+      event('turn/completed', { turn: { id: turnId, status: 'interrupted' } })
+      continue
+    }
+    if (text === 'echo-first') echo(params, 'item/started')
+    if (text === 'lost-ack') {
+      echo(params)
+      finish('recorded before completion')
+      continue
+    }
     reply(id, { turnId })
+    if (text === 'foreign-echo' || text === 'missing-echo' || text === 'missing-refused') {
+      if (text === 'foreign-echo') {
+        echo(params, 'item/completed', { threadId: 'elsewhere' })
+        echo(params, 'item/started', { turnId: 'earlier' })
+        echo({ clientUserMessageId: 'another-user' })
+      }
+      if (text === 'missing-refused') failed(403)
+      else finish('original finished')
+      continue
+    }
+    if (text === 'end-echo') {
+      event('item/agentMessage/delta', { itemId: 'reply', delta: 'recorded at completion' })
+      event('turn/completed', { turn: { id: turnId, status: 'completed',
+        items: [{ type: 'userMessage', clientId: params.clientUserMessageId }] } })
+      continue
+    }
+    echo(params)
+    if (text === 'recover-steer') {
+      failed(503)
+      continue
+    }
     if (text === 'sequence' && notes.length < 10) action(notes.length + 1)
     else {
       if (text === 'wait') event('item/completed', { item: command('completed') })
@@ -89,12 +132,80 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'turn/start') {
     if (params.threadId !== threadId) throw Error('Wrong thread')
     turnId = 'turn_' + ++turns
+    if (!params.input.length) {
+      if (params.clientUserMessageId || turns !== 2) throw Error('Unexpected continuation')
+      reply(id, { turn: { id: turnId } })
+      if (text === 'exhausted') failed(502)
+      else if (text === 'then-forbidden') failed(403)
+      else finish(JSON.stringify({ text, notes, turns, effort: params.effort, serviceTier: params.serviceTier }))
+      continue
+    }
+    if (!params.clientUserMessageId || messages.has(params.clientUserMessageId)) throw Error('Missing or reused message ID')
+    messages.add(params.clientUserMessageId)
     text = params.input.at(-1).text
     notes = []
     reply(id, { turn: { id: turnId } })
+    if (text !== 'unrecorded') echo(params, 'item/started')
     event('item/agentMessage/delta', { threadId: 'unrelated', itemId: 'unrelated', delta: 'unrelated' })
     event('turn/completed', { turnId: 'old', turn: { id: 'old', status: 'failed' } })
-    if (text === 'refusal') finish('', '403 请使用标准 Codex 客户端 (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS) ' + secret)
+    if (text.startsWith('stream-')) {
+      const detail = {
+        'stream-plan': 'usage_not_included',
+        'stream-bare': 'Forbidden',
+        'stream-group': 'Only accessible via the official client',
+        'stream-redistribution': '禁止二次分发和 API 转接',
+        'stream-abuse': '反滥用限制，请使用标准 Codex 客户端',
+        'stream-quota': 'insufficient quota',
+        'stream-auth': 'invalid api key',
+      }[text] ?? '客户端存在异常，请使用标准 Codex 客户端。禁止二次分发和 API 转接'
+      if (text === 'stream-after-tool') action(1)
+      if (text === 'stream-partial') event('item/agentMessage/delta', { itemId: 'part', delta: 'partial' })
+      const status = text === 'stream-auth' ? 401 : 403
+      const retry = { message: 'Reconnecting... 1/5',
+        additionalDetails: 'unexpected status ' + status + ' ' + detail + ' (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS) ' + secret,
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } } }
+      event('error', { willRetry: true, error: retry })
+      if (text === 'stream-exhausted') failed(503)
+      else finish('native success')
+    } else if (text === 'exit-refusal') {
+      event('error', { willRetry: false, error: {
+        message: 'Forbidden ' + secret,
+        additionalDetails: '请使用标准 Codex 客户端 (REQUEST ID: 01M4Q6FJ05BX8Z4SWZ01RXSNSS)',
+        codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 403 } },
+      } })
+      process.stdout.write('', () => process.exit(0))
+    } else if (text === 'structured-refusal') failed(403, 'responseTooManyFailedAttempts')
+    else if (text === 'native-network-burst') {
+      for (const status of [503, 502, 504]) {
+        event('error', { willRetry: true, error: {
+          message: 'Reconnecting', codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: status } },
+        } })
+      }
+      finish(JSON.stringify({ turns }))
+    } else if (text === 'native-then-failed') {
+      event('error', { willRetry: true, error: { message: 'HTTP 503 unavailable' } })
+      failed(403)
+    } else if (['transient', 'unrecorded', 'exhausted', 'then-forbidden'].includes(text)) failed(503)
+    else if (text === 'partial') {
+      event('item/agentMessage/delta', { itemId: 'reply', delta: 'partial' })
+      failed(503)
+    } else if (text === 'inflight') {
+      event('item/started', { item: command('inProgress') })
+      failed(502)
+    } else if (text === 'after-read') {
+      action(1)
+      failed(504)
+    } else if (text === 'recovered-before-refusal') {
+      event('error', { willRetry: true, error: { message: 'HTTP 503 temporary' } })
+      action(1)
+      event('item/completed', { item: { ...command('completed'), id: 'cmd-1' } })
+      failed(403)
+    } else if (text === 'retry-running') {
+      event('error', { willRetry: true, error: { message: 'HTTP 503 temporary' } })
+    } else if (text === 'cancelled-steer') {
+      action(1)
+    } else if (['missing-echo', 'foreign-echo', 'echo-first', 'end-echo', 'lost-ack', 'missing-refused', 'recover-steer'].includes(text)) action(1)
+    else if (text === 'refusal') finish('', '403 请使用标准 Codex 客户端 (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS) ' + secret)
     else if (text === 'split-refusal') {
       event('error', { willRetry: false, error: { message: 'Forbidden', additionalDetails: '请使用标准 Codex 客户端 (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS) ' + secret } })
       finish('', 'unexpected status 403 Forbidden')
@@ -120,7 +231,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       event('item/completed', { item: image })
       action(3)
       finish('series complete')
-    } else if (text === 'unfinished') {
+    } else if (text === 'unfinished' || text === 'partial-refusal') {
+      if (text === 'partial-refusal') action(1)
       event('item/started', { item: command('inProgress') })
       finish('', '403 请使用标准 Codex 客户端')
     }

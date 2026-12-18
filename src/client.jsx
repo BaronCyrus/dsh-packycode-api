@@ -1077,6 +1077,9 @@ function CodexCliCard({ call, t }) {
     return check(true)
   }}>{checking ? t('refreshing') : t('cliRecheck')}</Button>}>
     <p className="pkc-note">{t('codexIntro')}</p>
+    <p className="pkc-note">{t('keyCodexHint')} {t('codexHttpRoute')}{' '}
+      <a className="pkc-link" href="https://www.packyapi.ai/pricing" target="_blank" rel="noopener noreferrer">{t('gptDirectory')}</a>
+    </p>
     {!cli && !error && <p className="pkc-note" role="status">{t('codexChecking')}</p>}
     {cli && <>
       <div className="pkc-status" role="status">
@@ -1546,12 +1549,13 @@ function PackyCodeComposerQuota({ rpc, t, directory, sessionId, session }) {
   const routeLabel = ({
     http: t('keyClaudeHttp'), cli: t(selected?.groupsKnown === false ? 'composerClaudeUnknown' : 'keyClaudeCli'),
     antigravity: 'Antigravity CLI',
-    codex: t('keyCodexCli'), 'gpt-http': t('keyGptHttp'),
+    codex: t('keyCodexCli') + '\n' + t('keyCodexHint'), 'gpt-http': t('keyGptHttp'),
   })[selected?.transport]
   // A key whose balance read failed is still usable; say the read failed
   // instead of claiming there is no key.
   return <>
     {compactLabel && <span className="pkc-meta" role="status">{t(compactLabel)}</span>}
+    {ready && !running && selected?.uncovered && <span className="pkc-warn" role="status">{t('gptUncovered')}</span>}
     {ready && <QuotaHover
       row={row}
       fetchedAt={balance.fetchedAt}

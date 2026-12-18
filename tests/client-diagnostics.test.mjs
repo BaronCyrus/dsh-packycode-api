@@ -132,3 +132,20 @@ test('Codex diagnostics distinguish retries and final client refusals and clear 
   await act(async () => page.select().props.onChange({ target: { value: 'session-old' } }))
   assert.ok(!text(page.card()).includes(codex[1].requestId))
 })
+
+test('Codex diagnostics show delivery counts and distinguish successful, failed and cancelled retries', async t => {
+  const base = { time: '2026-12-18T12:00:00Z', purpose: 'chat', model: 'gpt-6.2-sol', stage: 'after-tool' }
+  const codex = [
+    { ...base, kind: 'steering', submitted: 3, confirmed: 2, outcome: 'unconfirmed' },
+    { ...base, kind: 'steering', submitted: 1, confirmed: 1, outcome: 'confirmed' },
+    ...['recovered', 'cancelled', 'failed'].map(outcome => ({
+      ...base, kind: 'transport', retry: true, status: 503, retrySource: 'continuation', attempt: 1, outcome, toolCount: 5,
+    })),
+  ]
+  const page = await diagnosticsFixture(t, { codex })
+  await page.click(zh.diagGenerate)
+  for (const label of [zh.codexSteering, '2/3', '1/1', zh.codexSteerConfirmed, zh.codexSteerUnconfirmed, zh.codexContinue,
+    zh.codexRecovered, zh.codexCancelled, zh.codexRetryFailed, zh.codexReceiptCount + ' 5', '#1']) assert.ok(text(page.card()).includes(label))
+  await page.click(zh.diagCopy)
+  assert.deepEqual(JSON.parse(page.copied[0]).codex, codex)
+})

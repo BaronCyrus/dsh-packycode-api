@@ -1,9 +1,7 @@
 /** One live Codex turn can span several DSH steps when native tools are shown. */
 import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
-import { codexActivity } from './codex-tool-presentation.js'
+import { codexActivity, isCodexAction } from './codex-tool-presentation.js'
 import { CODEX_TOOL } from './codex-agent.js'
-
-const ACTIONS = new Set(['commandExecution', 'fileChange', 'webSearch', 'imageView', 'mcpToolCall'])
 
 const count = n => Number.isSafeInteger(n) && n >= 0
 
@@ -130,9 +128,10 @@ export function codexOutput(stream, model, apiKey) {
 }
 
 /** Only receive events for the already verified thread and turn. Never stream private reasoning. */
-export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose, meter }) {
+export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose, meter, lateCount, mayContinue }) {
   const items = new Map()
   const streamed = new Set()
+  const receipts = new Set()
   const clean = text => redactSecrets(text, [apiKey])
   const queue = []
   let bytes = 0, wake, ranTool = false, completedAction = false, plan
@@ -155,7 +154,7 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
       return
     }
     if (method === 'item/started') {
-      if (ACTIONS.has(item.type)) {
+      if (isCodexAction(item.type)) {
         ranTool = true
         emit({ type: 'thinking', text: '\nCodex CLI · ' + codexActivity(item, clean).args.detail + '\n' })
       }
@@ -174,15 +173,18 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
         emit({ type: item.phase === 'commentary' ? 'thinking' : 'text', text: item.text })
       }
       if (item.type === 'plan' && item.text) plan = clean(item.text)
-      if (ACTIONS.has(item.type)) {
+      if (isCodexAction(item.type)) {
         ranTool = true
+        const receiptId = JSON.stringify([params.turnId, item.id])
+        if (item.id && receipts.has(receiptId)) return
+        if (item.id) receipts.add(receiptId)
         if (item.status === 'completed' && (item.type !== 'commandExecution' || item.exitCode === 0)) completedAction = true
         if (access.receipt) emit({ type: 'receipt', ...codexActivity(item, clean) })
       }
     }
   }
   void cli.prompt(blocks, {
-    signal, effort, serviceTier, plan: access.plan,
+    signal, effort, serviceTier, plan: access.plan, lateCount, mayContinue,
     notify: onEvent,
     async respond(method, params) {
       const item = items.get(params.itemId)
@@ -196,7 +198,9 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
   return {
     wakeForSteering: notify,
     get ranTool() { return ranTool },
+    get pendingAction() { return [...items.values()].some(item => isCodexAction(item.type)) },
     get completedAction() { return completedAction },
+    get toolCount() { return receipts.size },
     async deliver(output) {
       for (;;) {
         signal.throwIfAborted()
@@ -209,9 +213,9 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
           continue
         }
         if (event.type === 'receipt') return { ticket: access.receipt(event.args, event.text, event.meta) }
-        if (event.type === 'error') throw event.error
-        if (event.type === 'done') {
+        if (event.type === 'done' || event.type === 'error') {
           signal.removeEventListener('abort', notify)
+          if (event.type === 'error') throw event.error
           return { plan }
         }
         output.delta(event.type, event.text)

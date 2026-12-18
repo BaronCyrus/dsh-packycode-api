@@ -80,7 +80,13 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
     if (isAntigravityModel(model)) return { keyId: chosen.id, transport: 'antigravity' }
     if (isGptResponsesModel(model)) {
       const names = groups?.groupsOf?.(chosen.id)
-      if (names?.length) return { keyId: chosen.id, transport: usesCodexCli(names) ? 'codex' : 'gpt-http' }
+      // Model coverage and a gateway decision on an individual CLI request
+      // are independent. Only show missing coverage when the chooser knows it.
+      return {
+        keyId: chosen.id,
+        ...(names?.length ? { transport: usesCodexCli(names) ? 'codex' : 'gpt-http' } : {}),
+        ...(chosen.uncovered ? { uncovered: true } : {}),
+      }
     }
     if (!isClaudeModel(model)) return { keyId: chosen.id }
     const route = claudeTransportFor({ groups: groups?.groupsOf?.(chosen.id) })

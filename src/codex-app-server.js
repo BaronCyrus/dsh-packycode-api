@@ -4,21 +4,27 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
 import manifest from '../package.json' with { type: 'json' }
 
 import { DEFAULT_API_HOST } from './constants.js'
-import { classifyClientPolicy, classifyGatewayFailure, classifyTestMessagePolicy } from './failures.js'
+import { classifyGatewayFailure, explainTestMessagePolicyFailure, INVALID_KEY_FAILURE, QUOTA_FAILURE } from './failures.js'
+import { allowNativeRetry, codexFailureFacts, codexProgress, transientCodexFailure } from './codex-recovery.js'
 import { pathKey } from './locate.js'
 import { redactSecrets } from './secret-redactor.js'
 import { CODEX_TOKEN_VARIABLE as TOKEN, codexEnvironment, codexExecutable } from './codex-binary.js'
 import { codexCatalogPath, writeCodexCatalog } from './codex-catalog.js'
+import { isCodexAction } from './codex-tool-presentation.js'
+export { codexFailureFacts } from './codex-recovery.js'
 export { codexEnvironment, locateCodex } from './codex-binary.js'
 const BOX = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }
 const NO_ACTIVE_TURN = Symbol('no active turn')
+export const MAX_CODEX_STREAM_RETRIES = 5
 const MISSING = '找不到官方 Codex CLI。请在设置 → PackyCode → Codex CLI 安装或更新 @openai/codex。 / Install or update @openai/codex in PackyCode settings.'
 
 /** The key lives only in the provider process. In particular it is absent from shell tools and config.toml. */
-export function codexConfiguration({ model, contextWindow, tools }, cwd, env) {
+export function codexConfiguration({ model, contextWindow, tools, streamRetries = tools ? MAX_CODEX_STREAM_RETRIES : 0 }, cwd, env) {
+  if (!Number.isInteger(streamRetries) || streamRetries < 0 || streamRetries > MAX_CODEX_STREAM_RETRIES) throw new Error('Invalid Codex retry limit.')
   const literal = JSON.stringify
   const catalog = codexCatalogPath({ model, contextWindow }, env.CODEX_HOME)
   const shell = { HOME: env.HOME, PATH: env[pathKey(env)] ?? '' }
@@ -34,7 +40,10 @@ export function codexConfiguration({ model, contextWindow, tools }, cwd, env) {
     // gets the selected key via env_key, without writing a second auth.json.
     'base_url = ' + literal(DEFAULT_API_HOST + '/v1'), 'model_catalog_url = ' + literal(DEFAULT_API_HOST + '/v1/models'),
     'requires_openai_auth = true', 'env_key = ' + literal(TOKEN),
-    'request_max_retries = 0', 'stream_max_retries = 0',
+    // Normal chat inherits both retry policies from the installed CLI. With
+    // a smaller user budget, keep only one layer so retries cannot multiply.
+    ...(streamRetries < MAX_CODEX_STREAM_RETRIES
+      ? ['request_max_retries = 0', 'stream_max_retries = ' + streamRetries] : []),
     '[projects.' + literal(cwd) + ']', 'trust_level = "untrusted"',
     '[sandbox_workspace_write]', 'network_access = false', 'exclude_tmpdir_env_var = true', 'exclude_slash_tmp = true',
     '[history]', 'persistence = "none"', '[analytics]', 'enabled = false',
@@ -47,38 +56,36 @@ export function codexConfiguration({ model, contextWindow, tools }, cwd, env) {
   ].join('\n') + '\n'
 }
 
-/** Keep only bounded facts from the two app-server error envelopes. Some releases
- * put the status in turn/completed and the gateway explanation in the error event. */
-export function codexFailureFacts(error, key, previous) {
-  const detail = redactSecrets([error?.message, error?.additionalDetails, previous?.message, previous?.additionalDetails]
-    .filter(value => typeof value === 'string').join('\n'), [key])
-  const native = error?.codexErrorInfo ?? previous?.codexErrorInfo
-  const status = native?.httpConnectionFailed?.httpStatusCode ?? native?.responseStreamDisconnected?.httpStatusCode
-    ?? Number(/(?:^|\b(?:status|http)(?:\s+code)?[\s:=]+)([45]\d\d)\b/imu.exec(detail)?.[1])
-  // Only the gateway's ULID is useful to support. Never forward arbitrary error text as an ID.
-  const requestId = /\b[Rr]equest[ _-]*[Ii][Dd][\s:=]+([0-7][0-9A-HJKMNP-TV-Z]{25})\b/u.exec(detail)?.[1]
-  return {
-    policy: classifyClientPolicy(detail),
-    ...(classifyTestMessagePolicy(detail) ? { testMessage: true } : {}),
-    ...(/usage_not_included|usage not included in your plan/iu.test(detail) ? { planAccess: true } : {}),
-    ...(Number.isInteger(status) && status >= 400 && status < 600 ? { status } : {}),
-    ...(requestId && !key?.includes(requestId) ? { requestId } : {}),
-  }
-}
-
-function cliError(error, key, observe, previous) {
+function cliError(error, key, observe, previous, stopping = false) {
   const detail = redactSecrets(error?.message ?? 'Codex CLI failed.', [key])
   const facts = codexFailureFacts(error, key, previous)
   observe?.({ ...facts })
+  if (stopping) {
+    // A retry notice carries the actual failure in additionalDetails. Never
+    // copy those details into DSH or treat a generic 403 as a bad credential.
+    if (facts.testMessage) return new Error(explainTestMessagePolicyFailure())
+    if (!facts.policy && !facts.planAccess) {
+      const kind = classifyGatewayFailure(redactSecrets(error?.additionalDetails ?? '', [key])) ?? classifyGatewayFailure(detail)
+      if (kind === QUOTA_FAILURE) return new Error('Codex CLI: insufficient quota')
+      if (kind === INVALID_KEY_FAILURE || facts.status === 401) return new Error('Codex CLI: invalid_authentication')
+    }
+  }
   if (facts.policy || (facts.status === 403 && !facts.testMessage && !classifyGatewayFailure(detail))) {
     const reference = facts.requestId ? ' Request ID ' + facts.requestId + '。' : ''
     // A bare HTTP status in the error text would cause older DSH versions to invalidate the key.
     const reason = facts.policy ? 'PackyCode 的客户端策略拒绝了官方 Codex CLI 的 app-server 请求。'
       : facts.planAccess ? 'Codex 上游报告当前套餐不包含此用量。' : '网关拒绝了 Codex CLI 请求，未提供明确的客户端策略原因。'
-    const advice = facts.planAccess ? 'The upstream plan does not cover this usage.' : facts.policy
-      ? 'Ask PackyCode whether this model supports Codex app-server integrations.' : 'The gateway denied the Codex request.'
-    const next = facts.policy ? '请向网关确认当前分组是否允许此模型通过 app-server 接入。' : '请在 PackyCode 的「诊断信息」中查看详情。'
-    return Object.assign(new Error(reason + reference + next + ' / ' + advice), { codexRefusal: true })
+    const advice = facts.policy ? 'A listed model can still be denied. Check the group in PackyCode diagnostics and ask support about app-server access.'
+      : facts.planAccess ? 'The upstream plan does not cover this usage.' : 'The gateway denied the Codex request.'
+    const next = facts.policy ? '模型可选不代表网关允许接入。请在「设置 → PackyCode → 诊断信息」核对分组，向客服确认 app-server 权限。'
+      : '请在 PackyCode 的「诊断信息」中查看详情。'
+    return Object.assign(new Error(reason + reference + next + ' / ' + advice), {
+      codexRefusal: true, codexClientPolicy: facts.policy && !facts.planAccess && !facts.testMessage,
+    })
+  }
+  if (stopping || transientCodexFailure(error, previous, key)) {
+    // Do not expose a retryable HTTP/SSE error to DSH after the native budget is exhausted.
+    return new Error('Codex CLI 连接中断，已停止自动重试。请检查工作区后发送新消息。 / Codex connection interrupted. Check the workspace before continuing.')
   }
   return new Error('Codex CLI: ' + detail.slice(0, 600))
 }
@@ -101,7 +108,15 @@ export async function openCodexSession(spec, launch = spawn) {
   function close(reason = new Error('Codex CLI session ended.')) {
     if (cleanup) return cleanup
     clearTimeout(timer)
-    for (const request of pending.values()) request.reject(reason)
+    // When stdout ends between an explicit error and turn/completed, the
+    // notification is the last evidence. Never continue an exited process.
+    if (active?.failure && !active.finished && !active.signal.aborted) {
+      reason = cliError(active.failure, apiKey, spec.observeFailure)
+    }
+    for (const request of pending.values()) {
+      clearTimeout(request.timer)
+      request.reject(reason)
+    }
     pending.clear()
     active?.reject(reason)
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -120,7 +135,7 @@ export async function openCodexSession(spec, launch = spawn) {
     if (cleanup) return Promise.reject(new Error('Codex CLI has exited.'))
     const id = ++serial
     const wait = Promise.withResolvers()
-    pending.set(id, { ...wait, method })
+    pending.set(id, { ...wait, method, steerId: method === 'turn/steer' ? params.clientUserMessageId : undefined })
     send({ method, params, id })
     return wait.promise
   }
@@ -134,10 +149,12 @@ export async function openCodexSession(spec, launch = spawn) {
     if (!method) {
       const wait = pending.get(id)
       if (!wait) return
+      clearTimeout(wait.timer)
       pending.delete(id)
       if (error && wait.method === 'turn/steer' && /^no active turn\b/iu.test(error.message ?? '')) {
         // The server can close its input window before turn/completed reaches stdio.
-        wait.resolve(NO_ACTIVE_TURN)
+        if (active?.progress.declined(wait.steerId)) wait.resolve(NO_ACTIVE_TURN)
+        else wait.reject(new Error('Conflicting Codex steering reply.'))
       } else if (error) wait.reject(cliError(error, apiKey, spec.observeFailure))
       else {
         // stdout can contain the response and the first notifications in one read.
@@ -148,10 +165,12 @@ export async function openCodexSession(spec, launch = spawn) {
     }
     const turn = active
     const target = method === 'turn/completed' ? params?.turn?.id : params?.turnId
-    const matches = turn && params?.threadId === threadId && target && target === turn.id
+    const matches = turn && !turn.finished && params?.threadId === threadId && target && target === turn.id
     if (id !== undefined) {
       const decline = () => send({ id, error: { code: -32601, message: 'Unsupported or inactive Codex request.' } })
       if (!tools || !matches) return decline()
+      // A question or permission decision must never be replayed.
+      turn.progress.block()
       const data = JSON.stringify(params)
       const clean = redactSecrets(data, [apiKey])
       if (data !== clean) return decline()
@@ -162,19 +181,50 @@ export async function openCodexSession(spec, launch = spawn) {
       return
     }
     if (!matches) return
+    turn.progress.observe(method, params)
+    if (method === 'item/started' && isCodexAction(params.item?.type)) {
+      spec.observeRecovery?.()
+    }
     if (method === 'turn/completed') {
       turn.finished = true
-      if (params.turn.status === 'completed') turn.resolve()
-      else {
-        const error = cliError(params.turn.error ?? turn.failure ?? { message: 'Turn did not complete.' }, apiKey, spec.observeFailure, turn.failure)
-        if (params.turn.status === 'failed') error.codexTurnFailed = true
-        turn.reject(error)
+      // An explicit "no active turn" may arrive just after completion. Only a matching
+      // message echo can settle a lost RPC reply without waiting for that rejection.
+      for (const [requestId, wait] of pending) {
+        if (!wait.steerId) continue
+        if (!turn.progress.unconfirmed) {
+          pending.delete(requestId)
+          wait.resolve({ turnId: turn.id })
+        } else {
+          wait.timer = setTimeout(() => {
+            pending.delete(requestId)
+            wait.reject(new Error('Missing Codex steering response.'))
+          }, 2000)
+        }
+      }
+      const { status, error } = params.turn
+      if (status === 'completed') turn.resolve()
+      else if (status === 'failed' && turn.canRetry && turn.progress.canContinue
+        && transientCodexFailure(error, turn.failure, apiKey)) {
+        turn.resolve({ error, previous: turn.failure })
+      } else {
+        const failure = cliError(error ?? turn.failure ?? { message: 'Turn did not complete.' }, apiKey, spec.observeFailure, turn.failure)
+        if (status === 'failed') failure.codexTurnFailed = true
+        if (status === 'interrupted') failure.codexInterrupted = true
+        turn.reject(failure)
       }
     } else if (method === 'error') {
-      if (params.willRetry) spec.observeRetry?.(codexFailureFacts(params.error, apiKey))
-      else turn.failure = params.error
-    }
-    else turn.notify(method, params)
+      if (params.willRetry) {
+        const facts = codexFailureFacts(params.error, apiKey)
+        if (turn.plan || spec.streamRetries === 0 || turn.mayContinue?.() === false
+          || !allowNativeRetry(params.error, apiKey, facts, turn.progress)) {
+          turn.finished = true
+          void close(cliError(params.error, apiKey, spec.observeFailure, undefined, true))
+          return
+        }
+        turn.canRetry = false
+        spec.observeRetry?.(facts, 'cli')
+      } else turn.failure = params.error
+    } else turn.notify(method, params)
   }
   try {
     const cwd = tools ? await realpath(spec.cwd) : join(home, 'work')
@@ -217,32 +267,58 @@ export async function openCodexSession(spec, launch = spawn) {
       get ended() { return !!cleanup },
       close,
       /** False only when the turn has already closed. Never replay an unconfirmed submission. */
-      async steer(blocks) {
+      async steer(blocks, count = 1) {
         const turn = active
         if (!turn || turn.finished) return false
         await turn.started
         if (active !== turn || turn.finished) return false
         turn.signal.throwIfAborted()
-        const result = await request('turn/steer', {
-          threadId, expectedTurnId: turn.id, input: blocks.map(userInput),
+        turn.admission = request('turn/steer', {
+          threadId, expectedTurnId: turn.id, input: blocks.map(userInput), clientUserMessageId: turn.progress.submit(count),
         })
+        const result = await turn.admission
         if (result === NO_ACTIVE_TURN) return false
         if (result?.turnId !== turn.id) throw new Error('Codex CLI did not confirm the steered turn.')
+        turn.progress.report()
         return true
       },
       async prompt(blocks, turn) {
         turn.signal.throwIfAborted()
         if (active) throw new Error('A Codex turn is already running.')
-        const wait = Promise.withResolvers()
-        active = { ...turn, ...wait }
+        const progress = codexProgress(spec, turn.lateCount)
         turn.signal.addEventListener('abort', abort, { once: true })
-        active.started = request('turn/start', {
-          threadId, input: blocks.map(userInput), effort: turn.effort, serviceTier: turn.serviceTier,
-          ...(turn.plan ? { collaborationMode: { mode: 'plan', settings: { model, reasoning_effort: turn.effort, developer_instructions: null } } } : {}),
-        }).then(value => {
-          if (!value?.turn?.id) throw new Error('Missing Codex turn ID.')
-        })
-        try { await Promise.all([active.started, wait.promise]) } finally {
+        let outcome = 'failed'
+        try {
+          for (let attempt = 0; ; attempt++) {
+            const wait = Promise.withResolvers()
+            const canRetry = attempt === 0 && !turn.plan && !!turn.mayContinue
+            active = { ...turn, ...wait, progress, canRetry }
+            // Continue the CLI's recorded context once. Reposting the prompt can replay actions.
+            active.started = request('turn/start', {
+              threadId, ...(attempt ? { input: [] } : { input: blocks.map(userInput), clientUserMessageId: progress.clientUserMessageId }),
+              effort: turn.effort, serviceTier: turn.serviceTier,
+              ...(turn.plan ? { collaborationMode: { mode: 'plan', settings: { model, reasoning_effort: turn.effort, developer_instructions: null } } } : {}),
+            }).then(value => {
+              if (!value?.turn?.id) throw new Error('Missing Codex turn ID.')
+            })
+            const [, retry] = await Promise.all([active.started, wait.promise])
+            if (active.admission) await active.admission
+            if (!retry) break
+            await delay(500, undefined, { signal: turn.signal })
+            if (cleanup || !turn.mayContinue()) {
+              throw cliError(retry.error ?? retry.previous, apiKey, spec.observeFailure, retry.previous)
+            }
+            spec.observeRetry?.(codexFailureFacts(retry.error, apiKey, retry.previous), 'continuation')
+          }
+          if (progress.unconfirmed) throw new Error('Codex did not record the additional input.')
+          outcome = 'recovered'
+        } catch (error) {
+          if (error.codexInterrupted) outcome = 'cancelled'
+          if (progress.unconfirmed) error.codexSteerUnknown = true
+          throw error
+        } finally {
+          progress.report(true)
+          spec.finishPrompt?.(turn.signal.aborted ? 'cancelled' : outcome)
           turn.signal.removeEventListener('abort', abort)
           active = undefined
         }

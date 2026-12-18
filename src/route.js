@@ -319,6 +319,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       ...(gemini ? { messages: options.messages, reviewTool: Array.isArray(options.tools) && options.tools.some(tool => tool?.name === GEMINI_REVIEW_TOOL) } : {}),
       ...(gpt ? {
         codexDelivery: delivery,
+        codexRetries: readRouteSettings(getRouteSettings?.()).maxRetries,
         messages: options.messages, reasoningEffort: options.reasoningEffort,
         hasTools: Array.isArray(options.tools) && options.tools.length > 0,
         codexTool: options.tools?.some(tool => tool.name === CODEX_TOOL),

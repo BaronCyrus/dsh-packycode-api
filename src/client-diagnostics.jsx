@@ -22,6 +22,10 @@ const messageOf = failure => (failure instanceof Error ? failure.message : Strin
 const STAGES = { startup: 'codexStartup', 'before-tool': 'codexBeforeTool', 'tool-started': 'codexDuringTool', 'after-tool': 'codexAfterTool' }
 const REASONS = { 'client-policy': 'codexPolicy', 'plan-access': 'codexPlanAccess', 'test-message': 'codexTestMessage', forbidden: 'codexForbidden' }
 const PURPOSES = { chat: 'codexChat', 'session-title': 'codexTitle', 'auto-review': 'codexReview', compaction: 'codexCompaction' }
+const OUTCOMES = {
+  pending: 'codexPending', recovered: 'codexRecovered', failed: 'codexRetryFailed', cancelled: 'codexCancelled',
+  confirmed: 'codexSteerConfirmed', unconfirmed: 'codexSteerUnconfirmed',
+}
 const ORIGINS = {
   fresh: 'codexNewThread', continued: 'codexContinuedThread', history: 'codexHistoryThread',
   'cross-model': 'codexMixedThread', checkpoint: 'codexSummaryThread', 'multiple-inputs': 'codexMultipleInputs',
@@ -38,6 +42,22 @@ function CodexWindow({ usage, t }) {
   </div>
 }
 
+function CodexEventStatus({ event, t }) {
+  const outcome = OUTCOMES[event.outcome]
+  const ok = event.outcome === 'confirmed' || event.outcome === 'recovered'
+  const neutral = event.outcome === 'pending' || event.outcome === 'cancelled' || (event.retry && !outcome)
+  const label = event.kind === 'steering'
+    ? [t('codexSteering'), event.confirmed + '/' + event.submitted]
+    : [event.status && 'HTTP ' + event.status,
+      event.retry && t(event.retrySource === 'continuation' ? 'codexContinue' : 'codexRetry'),
+      event.attempt && '#' + event.attempt,
+      !event.retry && event.kind === 'transport' && t(event.stage === 'before-tool' ? 'codexRetryFailed' : 'codexInterrupted'),
+      REASONS[event.kind] && t(REASONS[event.kind])]
+  return <span className="pkc-chip" data-tone={ok ? 'success' : neutral ? 'neutral' : 'danger'}>
+    {[...label, outcome && t(outcome)].filter(Boolean).join(' · ')}
+  </span>
+}
+
 function CodexIncidents({ events, t }) {
   if (!events?.length) return null
   return <div className="pkc-callout">
@@ -47,14 +67,11 @@ function CodexIncidents({ events, t }) {
       <div className="pkc-status">
         {Object.hasOwn(PURPOSES, event.purpose) && <b>{t(PURPOSES[event.purpose])}</b>}
         {Object.hasOwn(ORIGINS, event.threadOrigin) && <span>{t(ORIGINS[event.threadOrigin])}</span>}
-        <span className="pkc-chip" data-tone={event.retry ? 'neutral' : 'danger'}>
-          {[event.status && 'HTTP ' + event.status, event.retry && t('codexRetry'),
-            !event.retry && event.kind === 'transport' && t('codexInterrupted'),
-            REASONS[event.kind] && t(REASONS[event.kind])].filter(Boolean).join(' · ')}
-        </span>
+        <CodexEventStatus event={event} t={t} />
         {STAGES[event.stage] && <span>{t(STAGES[event.stage])}</span>}
       </div>
       <div className="pkc-meta">{[localTime(event.time), event.model, event.reasoningEffort, event.serviceTier,
+        event.toolCount && event.kind !== 'steering' && t('codexReceiptCount') + ' ' + event.toolCount,
         event.groups?.join(' / '), event.cliVersion && 'Codex ' + event.cliVersion, event.transport].filter(Boolean).join(' · ')}</div>
       {event.requestId && <span className="pkc-mono">Request ID {event.requestId}</span>}
     </div>)}

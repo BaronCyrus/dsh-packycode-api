@@ -3,6 +3,8 @@ import { toolResultText } from './claude-tool-presentation.js'
 
 const MAX_OUTPUT = 32_768
 const MAX_FILES = 64
+const ACTIONS = new Set(['commandExecution', 'fileChange', 'webSearch', 'imageView', 'mcpToolCall'])
+export const isCodexAction = type => ACTIONS.has(type)
 const STATUSES = new Set(['completed', 'failed', 'declined', 'cancelled', 'canceled', 'interrupted', 'inProgress'])
 
 /** Keep application results separate from proposed patches and from the model's tool input. */

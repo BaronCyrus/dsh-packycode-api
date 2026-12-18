@@ -23,7 +23,7 @@ const event = message => console.log(JSON.stringify(message))
 const token = process.env.DSH_CODEX_PROVIDER_TOKEN
 if (!token || process.env.OPENAI_API_KEY || process.env.PACKY_CODE_API_KEY || config.includes(token)
   || home !== process.env.HOME || args.includes(token) || !config.includes('approval_policy = "on-request"')
-  || !config.includes('request_max_retries = 0') || !config.includes('stream_max_retries = 0')
+  || config.includes('request_max_retries') || config.includes('stream_max_retries')
   || args[0] !== 'exec' || !args.includes('--json')) process.exit(2)
 const coding = prompt === 'coding'
 const sandbox = coding ? 'workspace-write' : 'read-only'

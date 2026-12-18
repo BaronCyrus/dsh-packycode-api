@@ -180,6 +180,25 @@ test('switching PackyCode models selects the quoted key and its Claude route imm
   assert.equal(fx.chat().figure, zh.composerNoKey, 'all keys disabled')
 })
 
+test('the Codex route warns about gateway policy before a turn and follows the dispatched route', async t => {
+  const fx = composerFixture(t)
+  await fx.mount()
+  fx.setChat({ ...chatBalance(), selection: { keyId: 'chat-b', transport: 'codex' } })
+  await fx.provider('packycode', 'gpt-6.3-astra')
+  assert.ok(fx.chat().lines.includes(zh.keyCodexCli))
+  assert.ok(fx.chat().lines.includes(zh.keyCodexHint))
+  assert.ok(!fx.image().lines.includes(zh.keyCodexHint))
+  assert.ok(!fx.status().includes(zh.gptUncovered))
+  fx.setChat({ ...chatBalance(), selection: { keyId: 'chat-b', transport: 'codex', uncovered: true } })
+  await fx.tick()
+  assert.ok(fx.status().includes(zh.gptUncovered))
+  fx.setActivity({ selection: { keyId: 'chat-a', transport: 'gpt-http' } })
+  await fx.running(true)
+  assert.ok(!fx.status().includes(zh.gptUncovered))
+  assert.ok(fx.chat().lines.includes(zh.keyGptHttp))
+  assert.ok(!fx.chat().lines.includes(zh.keyCodexHint))
+})
+
 test('a running turn shows its dispatched key and compaction state until the turn ends', async t => {
   const fx = composerFixture(t)
   await fx.mount()

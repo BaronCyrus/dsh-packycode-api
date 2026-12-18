@@ -56,7 +56,8 @@ export function createServerPair({ key, binary, cwd, model, contextWindow, promp
             turnId = undefined
             facts.inputs &&= isDeepStrictEqual(params.input, [{ type: 'text', text: prompts[facts.turns] }])
             facts.thread &&= !!threadId && params.threadId === threadId
-            // Only the server-generated thread identifier varies in the two request streams.
+            // Compare the shape of generated identifiers, not per-run UUIDs.
+            if (typeof params.clientUserMessageId === 'string' && params.clientUserMessageId) params.clientUserMessageId = '<message>'
             params.threadId = '<thread>'
             started = performance.now()
             if (previousEnd !== undefined) facts.betweenMs = Math.round(started - previousEnd)

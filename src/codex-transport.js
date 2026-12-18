@@ -7,13 +7,15 @@ import { checkpointKey, conversationInput, isCliTurnSource, promptBlocks, resume
 import { readReviewSections } from './auto-review.js'
 import { planAnswer } from './claude-cli-transport.js'
 import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
-import { locateCodex, openCodexSession } from './codex-app-server.js'
+import { locateCodex, MAX_CODEX_STREAM_RETRIES, openCodexSession } from './codex-app-server.js'
 import { codexOutput, createCodexUsageMeter, startCodexTurn } from './codex-turn.js'
 import { PROVIDER } from './constants.js'
 import { currentRequest } from './request-context.js'
 
 const EXPIRED = 'Codex CLI 上一项操作已结束或会话设置已更改。请检查工作区后发送新消息。 / The pending Codex step expired. Check the workspace and send a new message.'
 const INTERRUPTED = 'Codex CLI 可能已执行工具，已停止自动重试。请检查工作区后继续。 / Codex may already have executed a tool. Check the workspace before continuing.'
+const COMPLETED = 'Codex CLI 已完成工具操作，后续响应中断。已停止自动重试，请先检查工作区。 / A Codex action already completed. Check the workspace before continuing.'
+const RETAINED = '原线程已保留，可发新消息继续。 / Send a new message to continue on this thread.'
 const PLAN_PREFIX = 'codex_plan_'
 const RESUME = 'Continue the unfinished task. First check the current workspace and prior results. Do not repeat actions that have already taken effect.'
 const STEER_UNKNOWN = 'Codex CLI 未确认补充消息，已停止自动重发。请检查工作区后再继续。 / Codex did not confirm the additional input. Check the workspace before continuing.'
@@ -36,7 +38,7 @@ function additionalInput(entry, messages, history) {
     if (result?.role !== 'tool' || result.source?.kind !== 'tool' || result.toolCallId !== entry.ticket) throw new Error(EXPIRED)
   } else if (!entry.waitingForInput) throw new Error(EXPIRED)
   const anchor = history.findLastIndex(m => m.role === 'user' && m.id === entry.pendingUser)
-  if (anchor >= 0) return history.slice(anchor + 1).filter(m => m.role === 'user').flatMap(m => m.blocks)
+  if (anchor >= 0) return history.slice(anchor + 1).filter(m => m.role === 'user')
 
   // DSH can replace the initiating message with a summary while keeping
   // the last tool pair. The active CLI already knows the compacted prefix.
@@ -46,7 +48,7 @@ function additionalInput(entry, messages, history) {
   if (!entry.pendingUser || checkpoint < 0 || checkpoint >= boundary || checkpointKey(history) === entry.checkpoints) throw new Error(EXPIRED)
   if (!entry.ticket && (result.role !== 'assistant' || result.source?.provider !== PROVIDER || result.source.model !== entry.model)) throw new Error(EXPIRED)
   const admitted = new Set(messages.slice(boundary + 1).filter(m => m.role === 'user').map(m => m.id))
-  return history.filter(m => m.role === 'user' && admitted.has(m.id)).flatMap(m => m.blocks)
+  return history.filter(m => m.role === 'user' && admitted.has(m.id))
 }
 
 /** Describe the foreground turn without retaining any message, path or native id. */
@@ -99,10 +101,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       if (latestUsage.size > 128) latestUsage.delete(latestUsage.keys().next().value)
     })
   }
-  function record(entry, facts, retry) {
-    if (!entry.session || (!facts.policy && facts.status !== 403 && !retry && !entry.turn?.ranTool)) return
+  function record(entry, facts, retry, extra) {
+    if (!entry.session || (!extra && !facts.policy && facts.status !== 403 && !entry.turn?.ranTool)) return
     const turn = entry.turn
-    incidents.push({ session: entry.session, event: {
+    const event = {
       time: new Date().toISOString(), model: entry.model, purpose: entry.purpose, groups: entry.groups,
       transport: 'app-server', reasoningEffort: entry.effort, serviceTier: entry.serviceTier,
       ...(entry.threadOrigin ? { threadOrigin: entry.threadOrigin } : {}),
@@ -112,21 +114,51 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       kind: facts.policy ? 'client-policy' : facts.testMessage ? 'test-message' : facts.planAccess ? 'plan-access'
         : facts.status === 403 ? 'forbidden' : 'transport',
       stage: !turn ? 'startup' : turn.completedAction ? 'after-tool' : turn.ranTool ? 'tool-started' : 'before-tool',
-      retry,
-    } })
+      ...(turn?.toolCount ? { toolCount: turn.toolCount } : {}),
+      retry, ...extra,
+    }
+    incidents.push({ session: entry.session, event })
     if (incidents.length > 128) incidents.shift()
+    return event
   }
   function observers(entry) {
+    // These references cover one native prompt, including an empty-input continuation.
+    // Never retain a session, a message or a CLI identifier in the public event.
+    const retries = []
+    let steering, attempts = 0
+    function settle(outcome) {
+      for (const event of retries) event.outcome = outcome
+      retries.length = 0
+    }
     return {
-      observeFailure(facts) { record(entry, facts, false); observeFailure?.(facts) },
-      observeRetry(facts) { record(entry, facts, true) },
+      observeFailure(facts) {
+        record(entry, facts, false, attempts ? { attempts } : undefined)
+        observeFailure?.(facts)
+      },
+      observeRetry(facts, retrySource) {
+        const event = record(entry, facts, true, { retrySource, attempt: ++attempts, outcome: 'pending' })
+        if (event) retries.push(event)
+        if (retries.length > 128) retries.shift()
+      },
+      observeSteering(counts) {
+        steering ??= record(entry, {}, false, { kind: 'steering' })
+        if (steering) Object.assign(steering, counts)
+      },
+      // A later model request in this turn can still fail after the CLI has
+      // already recovered and requested another tool.
+      observeRecovery() { settle('recovered') },
+      finishPrompt(outcome) {
+        settle(outcome)
+        attempts = 0
+        steering = undefined
+      },
     }
   }
   function dispose(entry) {
     if (!entry || !live.delete(entry)) return
     clearTimeout(entry.timer)
     if (entry.id && sessions.get(entry.id) === entry) sessions.delete(entry.id)
-    if (entry.id && entry.pendingUser && (entry.turn?.ranTool || entry.hadReceipt || entry.steering)) interrupted.set(entry.id, entry.pendingUser)
+    if (entry.id && entry.pendingUser && (entry.turn?.ranTool || entry.hadReceipt || entry.steered)) interrupted.set(entry.id, entry.pendingUser)
     entry.controller.abort()
     // The process can already exist while initialize/thread/start is pending.
     // Wait for openCodexSession to finish its abort cleanup in that case.
@@ -141,6 +173,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     if (!apiKey || !request?.messages) throw new Error('Codex CLI requires a DSH request and a stored PackyCode key.')
     const id = request.purpose ? undefined : request.sessionId
     const policy = id ? access(request) : {}
+    const streamRetries = id && !policy.plan ? Math.min(request.codexRetries ?? MAX_CODEX_STREAM_RETRIES, MAX_CODEX_STREAM_RETRIES) : 0
     const tools = !!(id && request.hasTools && policy.respond && request.cwd && isAbsolute(request.cwd))
     const sandbox = tools ? policy.sandbox : 'read-only'
     const effort = effortFor(options, request)
@@ -159,9 +192,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     const planResult = result?.toolCallId?.startsWith(PLAN_PREFIX)
     const stoppedAt = id && interrupted.get(id)
     if (user && stoppedAt === user) throw new Error(INTERRUPTED)
+    const groups = (groupsFor?.(apiKey) ?? []).filter(group => group === 'codex' || group === 'codex-sale').sort()
     const owner = JSON.stringify([createHash('sha256').update(apiKey).digest('hex'), model.id, tools ? request.cwd : undefined])
     const identity = JSON.stringify([
-      owner, tools, sandbox, policy.plan, policy.preset, policy.policy,
+      owner, groups, tools, sandbox, policy.plan, policy.preset, policy.policy,
     ])
     let entry = id ? sessions.get(id) : undefined
     if (entry?.busy) throw new Error('This Codex session is already busy.')
@@ -202,7 +236,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     // A native turn can span several DSH calls. Apply a window change at
     // the next user turn, never halfway through displaying its tool receipts.
     if (entry && (entry.identity !== identity || (!continuation && (entry.cli?.ended || resume < 0
-      || entry.contextWindow !== model.contextWindow || entry.revision !== revision?.())))) {
+      || entry.contextWindow !== model.contextWindow || entry.revision !== revision?.() || entry.streamRetries !== streamRetries)))) {
       dispose(entry)
       entry = undefined
     }
@@ -216,7 +250,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       })
     }
     const ticket = entry?.ticket
-    const blocks = continuation ? additionalInput(entry, request.messages, history) : review ? reviewInput(request)
+    const additions = continuation ? additionalInput(entry, request.messages, history) : undefined
+    const blocks = additions ? additions.flatMap(m => m.blocks) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {
       if (live.size >= 8) {
@@ -226,9 +261,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       }
       entry = {
         id, identity, controller: new AbortController(), session: request.sessionId, model: model.id, contextWindow: model.contextWindow,
-        meter: usageMeter(id, model),
-        purpose: request.purpose ?? 'chat',
-        groups: (groupsFor?.(apiKey) ?? []).filter(group => group === 'codex' || group === 'codex-sale'),
+        meter: usageMeter(id, model), streamRetries,
+        purpose: request.purpose ?? 'chat', groups,
       }
       live.add(entry)
       if (id) sessions.set(id, entry)
@@ -255,6 +289,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         startup.throwIfAborted()
         entry.opening = open({
           binary: located?.path ?? located, apiKey, model: model.id, contextWindow: model.contextWindow, effort,
+          streamRetries,
           serviceTier, cwd: tools ? request.cwd : undefined, tools, sandbox, signal: startup, ...observers(entry),
         }, launch)
         entry.cli = await entry.opening
@@ -263,12 +298,18 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         opened++
       } else if (!continuation) continued++
       output.start()
-      const start = input => startCodexTurn({
-        cli: entry.cli, blocks: input, access: policy, signal, apiKey,
+      const start = (input, lateCount) => startCodexTurn({
+        cli: entry.cli, blocks: input, access: policy, signal, apiKey, lateCount,
+        mayContinue: id && entry.streamRetries > 0 && (() => {
+          if (signal.aborted || entry.revision !== revision?.()) return false
+          if (entry.groups.length && !groupsFor?.(apiKey)?.some(group => entry.groups.includes(group))) return false
+          const current = access(request)
+          return current.sandbox === policy.sandbox && current.preset === policy.preset
+            && current.policy === policy.policy && current.plan === policy.plan
+        }),
         effort: entry.effort, serviceTier: entry.serviceTier, dispose: cancel, meter: entry.meter,
       })
       if (!continuation) {
-        if (id) interrupted.delete(id)
         entry.pendingUser = user
         entry.checkpoints = checkpointKey(history)
         entry.turn = start(blocks)
@@ -279,8 +320,11 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
           // A completed turn may still have buffered tool receipts. Drain
           // those before sending late input once on the same native thread.
           entry.pendingUser = user
+          entry.steered = true
           entry.steering = true
-          if (entry.late || !await entry.cli.steer(blocks)) (entry.late ??= []).push(...blocks)
+          if (entry.late || !await entry.cli.steer(blocks, additions.length)) {
+            (entry.late ??= []).push(...additions)
+          }
           entry.steering = false
         }
       }
@@ -302,7 +346,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         signal.throwIfAborted()
         output.separateReply()
         entry.threadOrigin = 'continued'
-        entry.turn = start(entry.late)
+        entry.turn = start(entry.late.flatMap(m => m.blocks), entry.late.length)
         entry.late = undefined
         continued++
       }
@@ -319,28 +363,41 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
           request.codexDelivery.onOverflow = () => { entry.undelivered = saved }
         }
       }
+      // A follow-up can itself fail before its first tool. Only a successful
+      // turn supersedes the boundary protecting the earlier actions.
+      if (id) interrupted.delete(id)
       entry.lastUser = user
+      entry.steered = false
       entry.hadReceipt = false
       entry.pendingUser = entry.ticket = entry.turn = undefined
     } catch (error) {
       const ran = entry.turn?.ranTool || entry.hadReceipt
-      const canResume = ran && error?.codexTurnFailed && !error.codexRefusal && !entry.cli.ended && !signal.aborted && id && user && !entry.late
+      const unknown = entry.steering || entry.late || error?.codexSteerUnknown
+      // Only an explicit follow-up can use these native results. Preserve them
+      // even if the gateway rejects that follow-up before its first tool.
+      const completed = entry.turn?.completedAction
+      const previousResults = !ran && stoppedAt && entry.lastUser === stoppedAt
+      const keepHistory = error?.codexRefusal
+        ? error.codexClientPolicy && !entry.turn?.pendingAction && (completed || previousResults)
+        : ran
+      const canResume = keepHistory && error?.codexTurnFailed
+        && !entry.cli.ended && !signal.aborted && id && user && !unknown
       if (canResume) {
-        // The server ended the turn, not the thread. Preserve native tool
-        // history for an explicit follow-up. Never retry the failed input.
         interrupted.set(id, user)
         entry.lastUser = user
         entry.pendingUser = entry.ticket = undefined
+        entry.waitingForInput = false
       } else dispose(entry)
-      if ((entry.steering || entry.late) && !error?.codexRefusal) throw new Error(STEER_UNKNOWN)
-      if (ran) {
-        const refusal = error?.codexRefusal ? error.message + ' ' : ''
-        const warning = entry.turn?.completedAction
-          ? 'Codex CLI 已完成工具操作，后续响应中断。已停止自动重试，请先检查工作区。 / A Codex action already completed. Check the workspace before continuing.'
-          : INTERRUPTED
+      if (unknown) {
+        if (id && user) interrupted.set(id, user)
+        throw new Error((error?.codexRefusal ? error.message + ' ' : '') + STEER_UNKNOWN)
+      }
+      if (ran || canResume) {
         entry.turn = undefined
+        entry.steered = false
         entry.hadReceipt = false
-        throw new Error(refusal + warning + (canResume ? ' 线程已保留，可发送新消息继续。 / Send a new message to continue on this thread.' : ''))
+        throw new Error([error?.codexRefusal && error.message, ran && (completed ? COMPLETED : INTERRUPTED), canResume && RETAINED]
+          .filter(Boolean).join(' '))
       }
       throw error
     } finally {

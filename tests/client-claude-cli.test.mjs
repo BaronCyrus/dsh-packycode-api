@@ -97,7 +97,9 @@ test('the Codex card invokes fixed install/update actions, polls the job, shows 
   const card = view.codexCard
   const button = label => card().find(node => node.type === 'button' && text(node) === label)
   assert.ok(text(card()).includes(zh.codexMissing))
-  assert.ok(view.chips().some(([label]) => label === zh.keyCodexCli))
+  assert.ok(text(card()).includes(zh.codexHttpRoute))
+  assert.equal(card().findByType('a').props.href, 'https://www.packyapi.ai/pricing')
+  assert.ok(view.chips().some(([label, hint]) => label === zh.keyCodexCli && hint === zh.keyCodexHint))
   assert.equal(view.calls.filter(([, name]) => name === 'codex-cli/install').length, 0)
   await act(async () => button(zh.codexInstall).props.onClick())
   assert.ok(text(card()).includes(zh.cliInstalling))

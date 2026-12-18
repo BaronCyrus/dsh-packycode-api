@@ -53,6 +53,29 @@ test('an unexpected storage failure never places upstream diagnostics in the env
   assert.equal(JSON.stringify(result).includes(secret), false)
 })
 
+test('GPT previews report missing coverage only if every usable key is known to miss the model', async () => {
+  const ring = new PackyCodeKeyRing(fakeCredentials())
+  await ring.add('fixture-credential-one', 'one')
+  await ring.add('fixture-credential-two', 'two')
+  const [first, second] = (await ring.list()).keys
+  const coverage = new Map([[first.id, false], [second.id, false]])
+  const rpc = createPackyCodeRpc({
+    ring, balance: { read: async () => ({ keys: [] }) },
+    groups: {
+      read: async () => {}, covers: id => coverage.get(id),
+      groupsOf: id => id === first.id ? ['codex', 'azure-officially'] : ['azure-officially'],
+    },
+  })
+  const preview = async () => (await rpc('balance', { composer: true, model: 'gpt-6.3-astra' })).value.selection
+  assert.deepEqual(await preview(), { keyId: first.id, transport: 'codex', uncovered: true })
+  coverage.delete(second.id)
+  assert.deepEqual(await preview(), { keyId: second.id, transport: 'gpt-http' })
+  coverage.set(second.id, true)
+  assert.deepEqual(await preview(), { keyId: second.id, transport: 'gpt-http' })
+  coverage.set(first.id, true)
+  assert.deepEqual(await preview(), { keyId: first.id, transport: 'codex' })
+})
+
 test('clearing every key through the channel answers the empty status', async () => {
   const ring = new PackyCodeKeyRing(fakeCredentials())
   await ring.add('sk-fixture-clear-all-0001')

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.5
+
+- Restored Codex CLI's native HTTP and stream retry defaults for regular foreground chats. The CLI can recover an intermittent 403 within the active turn when input and tool state are confirmed. The plugin stops on terminal denials and never resubmits a task for a 403.
+- The advanced retry setting takes effect on the next Codex turn. Values 1–4 limit stream retries and disable nested HTTP retries. Zero also disables automatic continuation. Plan mode and background work keep retries off.
+- Confirm steering with Codex's recorded user messages. Unconfirmed messages are reported without automatic resubmission. Next-turn messages remain queued.
+- Keep completed tool results available on a live thread for an explicit follow-up after retries run out. Deduplicate tool receipts and preserve the distinction between an earlier recovery and a later failure.
+- Session diagnostics now distinguish retry outcomes, tool progress and steering confirmations. The composer warns when the selected key's groups do not cover a GPT model.
+
 ## 1.8.4
 
 - Fixed 400K and 1M GPT chat windows being capped at 272K by Codex CLI when the gateway returns model IDs without context metadata. The plugin builds a private Responses catalog using the selected CLI's bundled instructions and the API window for Sol and Astra. The model menu keeps all three choices. A new choice applies after an active tool sequence finishes.

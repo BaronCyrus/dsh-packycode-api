@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /** Real Codex app-server + DSH adapter against a local scripted Responses server.
  * No stored key, host profile or external model calls. Run after building.
- * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction] [--window=400k]
+ * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction] [--window=400k] [--low]
+ * Use --fault=<case> from the table below to fail after command five.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -26,6 +27,26 @@ assert.ok(isGptResponsesModel(model))
 const windowId = process.argv.find(arg => arg.startsWith('--window='))?.slice(9) ?? '1m'
 const windowTokens = { '272k': 272_000, '400k': 400_000, '1m': 1_050_000 }[windowId]
 assert.ok(Number.isInteger(windowTokens), 'Choose --window=272k, --window=400k or --window=1m')
+const effort = process.argv.includes('--low') ? 'low' : 'high'
+const fault = process.argv.find(arg => arg.startsWith('--fault='))?.slice(8)
+// Count HTTP attempts independently of app-server's willRetry notices. Codex
+// 0.178 can retry a 503 four times before emitting its first stream notice.
+const httpAttempts = 1 + 4
+const faults = {
+  '503': { failures: 1 }, '503-write': { failures: 1, write: true },
+  disconnect: { retries: 1 },
+  '403': { status: 403, retries: 1 }, '403-write': { status: 403, retries: 1, write: true },
+  '403-persistent': { status: 403, retries: 5, terminal: true },
+  '403-denied': { status: 403, terminal: true },
+  '403-limited': { status: 403, retries: 2, maxRetries: 2, terminal: true },
+  '403-zero': { status: 403, maxRetries: 0, terminal: true },
+  persistent: { failures: httpAttempts * 6, retries: 5, terminal: true },
+  write: { failures: httpAttempts, write: true, terminal: true },
+}
+assert.ok(!fault || Object.hasOwn(faults, fault))
+const { retries = 0, terminal = false, write = false, status = 503,
+  failures = retries + Number(terminal), maxRetries } = faults[fault] ?? {}
+const extra = fault ? 0 : 1
 const count = 10
 // The response chain crosses the 1M window in aggregate. Every individual
 // request, including its cached prefix, fits comfortably in that window.
@@ -40,6 +61,7 @@ const key = 'loopback-only-' + randomUUID()
 const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-steering-')))
 const user = text => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
 const inbox = { nextStep: [], nextTurn: [] }
+let injected = 0, failedInput, continuations = 0
 let requests = 0, questions = 0, receipts = 0, inserted = 0, steers = 0, starts = 0, failure
 const seen = []
 function response(index) {
@@ -47,17 +69,17 @@ function response(index) {
     id: 'fc_' + index, type: 'function_call', call_id: 'call_' + index, status: 'completed',
     name, arguments: JSON.stringify(args), ...(namespace ? { namespace } : {}),
   })
-  if (index === 1) return call('request_user_input', { questions: [{
+  if (index === 1 && !fault) return call('request_user_input', { questions: [{
     id: 'color', header: 'Color', question: 'Choose a color',
     options: [{ label: 'red', description: 'Warm' }, { label: 'blue', description: 'Cool' }],
   }] }, 'message_user')
-  if (index <= count + 1) return call('exec_command', {
+  if (index <= count + extra) return call('exec_command', {
     cmd: process.platform === 'win32'
-      ? 'Start-Sleep -Milliseconds 450; Get-Content sample.txt'
-      : 'sleep 0.45 && cat sample.txt',
+      ? (write ? 'Add-Content -Path steps.txt -Value ' + index + '; ' : '') + 'Start-Sleep -Milliseconds 450; Get-Content sample.txt'
+      : (write ? 'echo ' + index + ' >> steps.txt && ' : '') + 'sleep 0.45 && cat sample.txt',
   })
   return { id: 'msg_' + index, type: 'message', role: 'assistant', status: 'completed',
-    content: [{ type: 'output_text', text: index === count + 2 ? 'series finished' : 'queued response' }] }
+    content: [{ type: 'output_text', text: index === count + extra + 1 ? 'series finished' : 'queued response' }] }
 }
 const server = createServer(async (req, res) => {
   try {
@@ -70,10 +92,29 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk)
     const data = Buffer.concat(chunks)
     const body = JSON.parse((req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(data) : data).toString())
-    const index = ++requests
     assert.equal(body.model, model)
-    assert.ok(index <= count + 3)
+    assert.equal(body.reasoning?.effort, effort)
     const input = JSON.stringify(body.input)
+    if (failedInput) {
+      assert.ok(input === failedInput, 'Continuation changed the recorded history')
+      failedInput = undefined
+    }
+    if (fault && requests === 5 && (injected < failures || terminal)) {
+      assert.ok(injected++ < failures, 'Too many recovery attempts')
+      failedInput = input
+      if (fault === 'disconnect') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end('event: response.created\ndata: {"type":"response.created","response":{"id":"interrupted","output":[]}}\n\n')
+      } else {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        const message = fault === '403-denied' ? 'usage_not_included' : status === 403
+          ? '客户端存在异常，请使用标准 Codex 客户端。禁止二次分发 (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS)' : 'Service temporarily unavailable'
+        res.end(JSON.stringify({ error: { message } }))
+      }
+      return
+    }
+    const index = ++requests
+    assert.ok(index <= count + extra + 2)
     seen.push({
       original: input.split(original).length - 1, queued: input.split(queued).length - 1,
       checkpoint: input.includes(checkpointMarker),
@@ -105,7 +146,7 @@ const sessionId = randomUUID()
 let tool, record
 const agent = { session: { id: sessionId }, inbox, ctx: { tools: { register(def) { tool = def; return () => {} } } } }
 const services = {
-  sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
+  sandboxPolicy: { resolve: () => ({ mode: write ? 'workspace-write' : 'read-only' }) },
   approval: { request: () => 'rejected' },
   userQuestions: { ask: async req => {
     questions++
@@ -125,13 +166,17 @@ const codex = createCodexTransport({
     const config = readFileSync(file, 'utf8').replaceAll(DEFAULT_API_HOST, base)
     assert.ok(config.includes('base_url = "' + base + '/v1"'))
     assert.ok(!config.includes(DEFAULT_API_HOST))
+    if (maxRetries == null) assert.doesNotMatch(config, /^(?:request|stream)_max_retries\s*=/mu)
     writeFileSync(file, config)
     const child = spawn(program, args, options)
     const write = child.stdin.write
     child.stdin.write = function (chunk, ...rest) {
       const frame = JSON.parse(chunk.toString())
       if (frame.method === 'turn/steer') steers++
-      if (frame.method === 'turn/start') starts++
+      if (frame.method === 'turn/start') {
+        starts++
+        if (!frame.params.input.length) continuations++
+      }
       return write.call(this, chunk, ...rest)
     }
     return child
@@ -144,7 +189,8 @@ try {
   const ring = new PackyCodeKeyRing({ readRecord: async () => record, modifyRecord: async (_, fn) => { record = await fn(record) } })
   await ring.add(key, 'local')
   const keys = { active: () => ring.activeKey(), idOf: () => 'local', forRequest: () => key, groupsOf: () => ['codex'], onKeyFailure() {} }
-  const adapter = createRouteAdapter({ ring, keys, codex, resolveWorkingDirectory: () => cwd, getGptContextWindow: () => windowId })
+  const adapter = createRouteAdapter({ ring, keys, codex, resolveWorkingDirectory: () => cwd,
+    getGptContextWindow: () => windowId, getRouteSettings: () => ({ maxRetries }) })
   const prepared = await adapter.prepareCall('packycode', model)
   assert.equal(prepared.model.context.contextWindow, windowTokens)
   const messages = []
@@ -156,7 +202,7 @@ try {
       messages.push(...inbox.nextStep.splice(0))
       const builder = new BlockAssembler()
       for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages,
-        tools: [tool], reasoningEffort: 'high', signal })) {
+        tools: [tool], reasoningEffort: effort, signal })) {
         builder.push(chunk)
         if (steering && chunk.type === 'reasoning-delta' && chunk.text?.includes('sample.txt') && inserted < count) {
           if (!inserted) inbox.nextTurn.push(user(queued))
@@ -165,6 +211,10 @@ try {
         }
       }
       if (failure) throw failure
+      if (terminal && builder.finish.kind === 'error') {
+        assert.match(builder.finish.failure.message, /已停止自动重试/)
+        return 'stopped'
+      }
       assert.notEqual(builder.finish.kind, 'error', 'Codex step failed at request ' + requests)
       messages.push(builder.message({ kind: 'model', provider: 'packycode', model, replayState: builder.replayState }))
       const call = builder.blocks().find(b => b.type === 'tool-call')
@@ -193,33 +243,55 @@ try {
     }
     throw new Error('Too many host steps')
   }
-  assert.equal(await run(user(original), true), 'series finished')
+  assert.equal(await run(user(original), true), terminal ? 'stopped' : 'series finished')
   assert.equal(inbox.nextTurn.length, 1)
   assert.equal(codex.stats().opened, 1)
+  const events = codex.events(sessionId)
+  const confirmations = events.filter(e => e.kind === 'steering')
+  const expected = terminal ? 5 : count
+  assert.deepEqual(confirmations.map(e => [e.submitted, e.confirmed, e.outcome]), [[expected, expected, 'confirmed']])
+  assert.equal(injected, failures)
+  assert.equal(continuations, 0)
+  const native = events.filter(e => e.retry)
+  assert.deepEqual(native.map(e => [e.retrySource, e.outcome, e.status, e.attempt, e.toolCount]),
+    Array.from({ length: retries }, (_, i) => ['cli', terminal ? 'failed' : 'recovered', fault === 'disconnect' ? undefined : status, i + 1, 5]))
+  if (write) {
+    assert.deepEqual(readFileSync(join(cwd, 'steps.txt'), 'utf8').trim().split(/\r?\n/u), Array.from({ length: expected }, (_, n) => String(n + 1)))
+  }
   const usage = codex.usage(sessionId)
   assert.equal(usage.contextWindow, windowTokens)
   assert.equal(usage.cliContextWindow, Math.floor(windowTokens * 0.95))
   assert.equal(usage.lastRequestInputTokens, inputTokens)
-  assert.equal(usage.threadInputTokens, inputTokens * (count + 2))
-  assert.ok(usage.threadInputTokens > usage.contextWindow)
-  assert.equal(await run(inbox.nextTurn.shift(), false), 'queued response')
-  assert.equal(requests, count + 3)
-  assert.equal(questions, 1)
-  assert.equal(receipts, count)
-  assert.equal(starts, 2)
-  assert.equal(steers, count)
-  assert.equal(codex.stats().opened, withCompaction ? 2 : 1)
+  if (terminal) {
+    assert.equal(events.at(-1).stage, 'after-tool')
+    assert.equal(events.at(-1).kind, fault === '403-denied' ? 'plan-access' : status === 403 ? 'client-policy' : 'transport')
+    assert.equal(events.at(-1).status, status)
+    assert.equal(requests, 5)
+    assert.equal(starts, 1)
+    assert.ok(markers.slice(0, 5).every(m => failedInput.split(m).length === 2))
+  } else {
+    assert.equal(usage.threadInputTokens, inputTokens * (count + extra + 1))
+    assert.ok(usage.threadInputTokens > usage.contextWindow)
+    assert.equal(await run(inbox.nextTurn.shift(), false), 'queued response')
+    assert.equal(requests, count + extra + 2)
+    assert.equal(starts, 2)
+    assert.equal(codex.stats().opened, withCompaction ? 2 : 1)
+  }
+  assert.equal(questions, extra)
+  assert.equal(receipts, expected)
+  assert.equal(steers, expected)
   for (const [index, data] of seen.entries()) {
-    const completed = Math.min(count, Math.max(0, index - 1))
+    const completed = Math.min(count, Math.max(0, index - extra))
     assert.equal(data.original, 1)
-    const restored = withCompaction && index === count + 2
+    const restored = withCompaction && index === count + extra + 1
     assert.equal(data.checkpoint, restored)
-    assert.equal(data.choice, !restored && index >= 1)
-    assert.equal(data.queued, Number(index === count + 2))
+    assert.equal(data.choice, !!extra && !restored && index >= 1)
+    assert.equal(data.queued, Number(index === count + extra + 1))
     assert.equal(data.results, restored ? 0 : completed)
     assert.deepEqual(data.notes, markers.map((_, n) => Number(n < completed)), 'Steering history at request ' + (index + 1))
   }
-  console.log(JSON.stringify({ model, version: (await manager.binary()).version, requests, questions, receipts, starts, steers,
+  console.log(JSON.stringify({ model, effort, fault, injected, streamRetryNotices: native.length, continuations,
+    version: (await manager.binary()).version, requests: requests + injected, questions, receipts, starts, steers,
     withCompaction, windowId, cliContextWindow: usage.cliContextWindow,
     lastRequestInputTokens: usage.lastRequestInputTokens, threadInputTokens: usage.threadInputTokens, verified: true }))
 } catch (error) {
