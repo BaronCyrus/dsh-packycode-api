@@ -27,6 +27,7 @@ import {
   classifyTestMessagePolicy,
   explainCliClientPolicyFailure,
   explainCliOutdated,
+  explainCliStartupFailure,
   explainCliUnavailable,
   explainClientPolicyFailure,
   explainTestMessagePolicyFailure,
@@ -40,6 +41,8 @@ const TERMINAL_EVENTS = new Set(['error', 'done'])
  * Each carries no status token, so DSH shows it once instead of retrying.
  */
 function explainFinalFailure(text) {
+  const startup = explainCliStartupFailure(text)
+  if (startup !== undefined) return startup
   if (classifyCliUnavailable(text)) return explainCliUnavailable(text)
   if (classifyCliOutdated(text)) return explainCliOutdated(text)
   if (classifyTestMessagePolicy(text)) return explainTestMessagePolicyFailure()

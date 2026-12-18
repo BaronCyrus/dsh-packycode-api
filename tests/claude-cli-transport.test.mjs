@@ -14,6 +14,7 @@ import { createClaudeCliTransport } from '../src/claude-cli-transport.js'
 import { explainCliClientPolicyFailure, explainCliOutdated, explainCliUnavailable } from '../src/failures.js'
 import { PackyCodeKeyRing } from '../src/key-ring.js'
 import { createRouteAdapter } from '../src/route.js'
+import { buildTranscript } from '../src/claude-transcript.js'
 import { dshTitleRequest } from './fixtures/dsh-session-title.mjs'
 import { fakeCredentials } from './helpers.mjs'
 
@@ -58,7 +59,7 @@ function fakeAgent(id) {
  * runs pre-execute, the approval answer, the tool body and the result
  * observers in DSH's order.
  */
-async function harness(t, script, { env = {}, binary, version = () => '2.1.295', preset = 'workspace-write', planActive = false, approve = () => 'allowed-once', answer } = {}) {
+async function harness(t, script, { env = {}, binary, version = () => '2.1.295', preset = 'workspace-write', planActive = false, approve = () => 'allowed-once', answer, startupTimeoutMs, platform } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'packy-fake-agent-'))
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'packy-fake-workspace-')))
   await writeFile(join(dir, 'script.json'), JSON.stringify(script))
@@ -69,6 +70,7 @@ async function harness(t, script, { env = {}, binary, version = () => '2.1.295',
     binary: binary ?? (async () => '/fixture/bin/claude'),
     configDir: join(dir, 'home'),
     version,
+    startupTimeoutMs, platform,
     spawnImpl: (command, args, options) => {
       spawned.push({ command, args, options })
       return spawn(process.execPath, [FAKE_CLI, ...args], options)
@@ -672,4 +674,78 @@ test('aborting a step stops its CLI process', async t => {
   assert.equal(result.finish.kind, 'aborted')
   const starts = (await log()).filter(entry => entry.kind === 'start')
   assert.equal(starts.length, 1)
+})
+
+for (const startup of ['silent', 'noise', 'exit']) {
+  test('local CLI startup failures stop host retries with bounded diagnostics: ' + startup, async t => {
+    const { step, failures, spawned, transport, dir } = await harness(t, [], {
+      env: { FAKE_CLAUDE_STARTUP: startup }, startupTimeoutMs: 750,
+      platform: 'win32', binary: async () => 'C:\\Claude\\claude.exe',
+    })
+    const result = await step([user('private prompt')], { signal: AbortSignal.timeout(5000) })
+    assert.equal(result.finish.kind, 'error')
+    const { code, message } = result.finish.failure
+    assert.equal(code, 'PI_AI_ERROR')
+    assert.match(message, /已停止自动重试/u)
+    assert.match(message, /stderr=EACCES/u)
+    assert.match(message, startup === 'exit' ? /exit7/ : /running/)
+    assert.match(message, startup === 'noise' ? /stdout=unrecognized/ : /stdout=none/)
+    for (const raw of [KEY, OTHER_KEY, dir, 'do-not-echo-this', 'private-path', 'private prompt', '504']) {
+      assert.equal(message.includes(raw), false)
+    }
+    assert.deepEqual(failures, [])
+    assert.equal(spawned.length, 1)
+    assert.equal(transport.stats().live, 0)
+  })
+}
+
+test('a silent interrupted-turn resume after a real Write reports the phase and leaves the file alone', async t => {
+  const write = { type: 'tool_use', id: 'toolu_write', name: 'Write', input: { file_path: 'note.txt', content: 'once' } }
+  const { step, runTools, log, workspace, useKey, failures } = await harness(t, [
+    { blocks: [write] }, { delayMs: 3000, blocks: [{ type: 'text', text: 'late answer' }] },
+  ], { env: { FAKE_CLAUDE_STARTUP: 'resume' }, startupTimeoutMs: 800 })
+  const messages = [user('write a note')]
+  const action = await step(messages)
+  messages.push(replay(action), ...await runTools(action))
+  useKey(OTHER_KEY)
+  const result = await step(messages, { signal: AbortSignal.timeout(5000) })
+  assert.equal(result.finish.failure.code, 'PI_AI_ERROR')
+  assert.match(result.finish.failure.message, /恢复工具结果.*resume-tools.*stderr=EACCES/u)
+  assert.equal(await readFile(join(workspace, 'note.txt'), 'utf8'), 'once')
+  assert.equal((await log()).filter(e => e.kind === 'tool-result').length, 1)
+  assert.deepEqual(failures, [])
+})
+
+test('a finished native reply after Write can be delivered once DSH catches up, without resubmitting work', async t => {
+  const write = { type: 'tool_use', id: 'toolu_done', name: 'Write', input: { file_path: 'note.txt', content: 'once' } }
+  const { step, runTools, log, workspace, useKey, dir, transport } = await harness(t, [
+    { blocks: [write] }, { blocks: [{ type: 'text', text: 'saved' }] },
+    { blocks: [{ type: 'text', text: 'follow-up' }] },
+  ])
+  const messages = [user('write the note')]
+  const action = await step(messages)
+  messages.push(replay(action), ...await runTools(action))
+  const { sessionId } = (await log()).find(e => e.kind === 'start')
+  const history = [
+    { role: 'user', content: 'write the note' },
+    { role: 'assistant', content: [write] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: write.id, content: 'File created successfully at: note.txt' }] },
+    { role: 'assistant', content: 'saved' },
+  ]
+  // The native process has already persisted the reply before DSH's next step.
+  const transcript = buildTranscript(history, { cwd: workspace, model: 'claude-sonnet-5-5', sessionId })
+  await writeFile(join(dir, 'home', 'projects', 'dsh-packycode', sessionId + '.jsonl'), transcript)
+  useKey(OTHER_KEY)
+  const recovered = await step(messages)
+  assert.equal(recovered.finish.kind, 'stop')
+  assert.equal(text(recovered), 'saved')
+  assert.equal(text(await step(messages)), 'saved', 'a repeated delivery cannot reopen the original task')
+  assert.equal(transport.stats().opened, 1)
+  messages.push(replay(recovered), user('next question'))
+  assert.equal(text(await step(messages)), 'follow-up')
+  const entries = await log()
+  assert.equal(entries.filter(e => e.kind === 'tool-result').length, 1)
+  assert.deepEqual(entries.filter(e => e.kind === 'request').map(e => e.trigger), ['user', 'tool-results', 'user'])
+  assert.equal(entries.filter(e => e.kind === 'start').at(-1).sessionId, sessionId)
+  assert.equal(await readFile(join(workspace, 'note.txt'), 'utf8'), 'once')
 })

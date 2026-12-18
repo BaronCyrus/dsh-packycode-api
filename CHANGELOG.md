@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.6
+
+- Fixed a Claude Code CLI session waiting for input after a tool had finished and the CLI had saved its answer before DSH could display it. The plugin verifies the session, history, workspace, model and tool receipts before delivering the saved final text, without repeating the tool or sending another model request.
+- A local CLI startup or resume that produces no valid output within 90 seconds now stops automatic retries. Startup diagnostics include the phase, output state, a recognized error category and the process state. They omit raw stderr. Genuine gateway failures still follow the host retry policy.
+
 ## 1.8.5
 
 - Restored Codex CLI's native HTTP and stream retry defaults for regular foreground chats. The CLI can recover an intermittent 403 within the active turn when input and tool state are confirmed. The plugin stops on terminal denials and never resubmits a task for a 403.

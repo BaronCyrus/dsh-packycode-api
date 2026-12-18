@@ -26,6 +26,7 @@ import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { CLAUDE_MIN_VERSION, DEFAULT_CLAUDE_CONFIG_DIR, isClaudeCliOutdated } from './claude-binary.js'
+import { completedClaudeReply } from './claude-completed-reply.js'
 import { CLI_PROJECT_DIR_NAME, errorResponse, PLAN_TOOL, responseFingerprint, startClaudeCliSession, toolResultText } from './claude-cli-session.js'
 import { buildTranscript, contentBlocks, toCliHistory, withoutCacheControl } from './claude-transcript.js'
 import { CLI_MARK, CLI_OUTDATED, CLI_UNAVAILABLE, GROUPS_UNREAD } from './failures.js'
@@ -395,7 +396,7 @@ export function createClaudeCliTransport({
    */
   const prepareStart = async (key, request, meta) => {
     const record = remembered.get(key)
-    const { index, answer, results, other } = splitAtLastAnswer(request.messages)
+    const { index, answer, results, other, onlyUsers } = splitAtLastAnswer(request.messages)
     const midTurn = results.size > 0 && answer !== undefined
       && contentBlocks(answer.content).some(block => block?.type === 'tool_use' && results.has(block.id))
     // Inside a turn the CLI continues on its own, unless the user added a
@@ -404,6 +405,19 @@ export function createClaudeCliTransport({
     const input = continues ? { kind: 'resume' } : { kind: 'turn', content: other }
     if (answer === undefined) return { cliSessionId: randomUUID(), resume: false, continues: false, input }
     const fingerprint = messageFingerprint(answer)
+    // A tool receipt can outlive the process that already answered it. Require
+    // the original input prefix even across compaction, or the very same DSH
+    // step whose recovered answer has not yet been acknowledged by the host.
+    if (continues && onlyUsers && record?.history?.hash && record.history.checkpoint === request.history.input.checkpoint && (
+      (record.last === fingerprint && record.history.hash === request.history.before)
+      || (record.recovered && record.history.hash === request.history.input.hash)
+    )) {
+      const completed = await completedClaudeReply({
+        store, sessionId: record.cli, cwd: await workingDirectory(meta.cwd),
+        model: request.model, answer, results, apiKey: meta.apiKey,
+      })
+      if (completed !== undefined) return { cliSessionId: record.cli, completed }
+    }
     const text = textOf(answer)
     const cutOff = record?.partial !== undefined && !midTurn && contentBlocks(answer.content).every(block => block?.type !== 'tool_use') && record.partial.startsWith(text)
     if (record !== undefined && ((record.last === fingerprint && matchesInput(record.history, request))
@@ -477,6 +491,12 @@ export function createClaudeCliTransport({
       }
       if (entry !== undefined) evict(key, 'superseded')
       const start = await prepareStart(key, request, context)
+      if (start.completed !== undefined) {
+        init?.signal?.throwIfAborted()
+        remembered.set(key, { cli: start.cliSessionId, last: responseFingerprint({ text: start.completed }),
+          history: request.history.input, recovered: true })
+        return textResponse(request.model, start.completed)
+      }
       const session = await open({
         model: request.model,
         effort: request.effort,

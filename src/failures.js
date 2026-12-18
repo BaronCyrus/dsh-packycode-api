@@ -173,6 +173,8 @@ export const CLI_MARK = '[Claude Code CLI]'
 export const CLI_UNAVAILABLE = 'dsh_cli_unavailable'
 /** The installed CLI refused an option the transport needs. */
 export const CLI_OUTDATED = 'dsh_cli_outdated'
+/** A local startup failure must not consume the host's gateway retry budget. */
+export const CLI_STARTUP_FAILED = 'dsh_cli_startup_failed'
 /** The request went to the CLI because its key's groups were not read yet. */
 export const GROUPS_UNREAD = 'dsh_groups_unread'
 
@@ -198,6 +200,28 @@ function relayedMessage(message) {
 export const classifyCliUnavailable = message => typeof message === 'string' && message.includes(CLI_UNAVAILABLE)
 /** Whether a failure says the Claude Code CLI is too old for this plugin. */
 export const classifyCliOutdated = message => typeof message === 'string' && message.includes(CLI_OUTDATED)
+
+/** Translate only the fixed fields produced by the CLI watchdog. Neither CLI
+ * stderr nor arbitrary upstream messages are safe to quote in diagnostics. */
+export function explainCliStartupFailure(message) {
+  if (typeof message !== 'string' || !message.includes(CLI_STARTUP_FAILED)) return
+  const [marker, stage, reason, seconds, stdout, stderr, processState] = relayedMessage(message).split(' ')
+  if (marker !== CLI_STARTUP_FAILED) return
+  const phases = { start: '启动', resume: '恢复会话', 'resume-tools': '恢复工具结果', 'one-shot': '启动单次请求' }
+  if (!Object.hasOwn(phases, stage) || !/^\d{1,5}$/u.test(seconds)
+    || !/^(?:none|unrecognized)$/u.test(stdout)
+    || !/^(?:none|other|session-missing|session-busy|EACCES|EPERM|ENOENT|ENOSPC|EBUSY|EPIPE|EMFILE|ETIMEDOUT|ECONNRESET)$/u.test(stderr)
+    || !/^(?:running|exit-?\d{1,10}|SIG[A-Z]{2,8})$/u.test(processState)) return
+  const reasons = {
+    silent: `${seconds} 秒内未收到有效输出`,
+    stdin: '输入管道已断开',
+    exited: '进程提前退出',
+  }
+  if (!Object.hasOwn(reasons, reason)) return
+  const facts = `${stage} · ${reason} · stdout=${stdout} · stderr=${stderr} · ${processState}`
+  return `Claude Code CLI ${phases[stage]}时${reasons[reason]}，已停止自动重试。请检查工作区后发送新消息继续。〔${facts}〕`
+    + ' / Claude Code CLI could not start or resume. Check the workspace before sending a new message.'
+}
 
 /**
  * Explain a missing CLI. Like every explanation here it carries no status

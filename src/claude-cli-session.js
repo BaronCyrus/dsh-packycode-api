@@ -28,10 +28,10 @@ import { appliedClaudePatch } from './claude-file-diff.js'
 import { nativeTaskChange } from './claude-tasks.js'
 import { toolResultText } from './claude-tool-presentation.js'
 import { redactSecrets } from './secret-redactor.js'
-import { CLI_MARK, CLI_OUTDATED, CLI_UNAVAILABLE } from './failures.js'
+import { CLI_MARK, CLI_OUTDATED, CLI_STARTUP_FAILED, CLI_UNAVAILABLE } from './failures.js'
 import { withProgramDirOnPath } from './locate.js'
 
-/** The CLI wrote nothing for this long after starting: it is stuck before its first request. */
+/** Bound startup until the first recognized protocol message. */
 export const CLI_STARTUP_TIMEOUT_MS = 90_000
 const KILL_GRACE_MS = 3_000
 const MAX_STDERR_CHARS = 16 * 1024
@@ -197,7 +197,8 @@ export async function startClaudeCliSession({
   let stderr = ''
   let startupTimer
   let apiError
-  let sawOutput = false
+  let sawBytes = false
+  let ready = false
   let version
   /** The last response served in full, and the one being streamed. */
   let served
@@ -258,8 +259,25 @@ export async function startClaudeCliSession({
     return true
   }
 
+  // A silent local process is not an upstream 504. Return a terminal marker
+  // and a bounded diagnostic, even when stderr contains a path, prompt or key.
+  const startupFailure = (reason, exit = child?.exitCode, signal = child?.signalCode) => {
+    if (ready || state === 'closed') return
+    const phase = oneShot ? 'one-shot' : continues ? 'resume-tools' : resume ? 'resume' : 'start'
+    const seconds = Math.max(1, Math.round(startupTimeoutMs / 1000))
+    const detail = redactSecrets(stderr, [apiKey])
+    const hint = /no conversation found|session not found/iu.test(detail) ? 'session-missing'
+      : /session.*(?:in use|locked)/iu.test(detail) ? 'session-busy'
+        : /\b(?:EACCES|EPERM|ENOENT|ENOSPC|EBUSY|EPIPE|EMFILE|ETIMEDOUT|ECONNRESET)\b/u.exec(detail)?.[0]
+          ?? (detail.trim() ? 'other' : 'none')
+    const processState = Number.isInteger(exit) ? 'exit' + exit : signal ?? 'running'
+    const message = [CLI_STARTUP_FAILED, phase, reason, seconds, sawBytes ? 'unrecognized' : 'none', hint, processState].join(' ')
+    failStep(new Error('CLI startup failed'), { status: 400, message })
+    void dispose('startup failed')
+  }
+
   const write = frame => {
-    try { child?.stdin?.write?.(`${JSON.stringify(frame)}\n`) } catch { /* reported when the process closes */ }
+    try { child?.stdin?.write?.(`${JSON.stringify(frame)}\n`) } catch { startupFailure('stdin') }
   }
 
   /** Send a control request; resolves with the CLI's answer, or undefined if the process ends first. */
@@ -456,6 +474,13 @@ export async function startClaudeCliSession({
     let message
     try { message = JSON.parse(line) } catch { return }
     if (message === null || typeof message !== 'object') return
+    if (!ready && ((message.type === 'stream_event' && message.event?.type === 'message_start')
+      || (message.type === 'control_request' && message.request?.subtype)
+      || (message.type === 'assistant' && message.message) || message.type === 'result'
+      || (message.type === 'system' && message.subtype === 'init'))) {
+      ready = true
+      clearTimeout(startupTimer)
+    }
     // A subagent's own requests and tools belong to the Agent call that started them.
     const nested = typeof message.parent_tool_use_id === 'string' && message.parent_tool_use_id !== ''
     if (message.type === 'stream_event' && message.event !== null && typeof message.event === 'object') {
@@ -652,7 +677,7 @@ export async function startClaudeCliSession({
   child.stdout?.setEncoding?.('utf8')
   child.stderr?.setEncoding?.('utf8')
   child.stdout?.on('data', chunk => {
-    sawOutput = true
+    sawBytes = true
     buffer += chunk
     if (buffer.length > MAX_LINE_CHARS) buffer = ''
     let index = buffer.indexOf('\n')
@@ -664,7 +689,7 @@ export async function startClaudeCliSession({
     }
   })
   child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-MAX_STDERR_CHARS) })
-  child.stdin?.on?.('error', () => undefined)
+  child.stdin?.on?.('error', () => startupFailure('stdin'))
   child.on('error', error => {
     if (error?.code === 'ENOENT') failStep(error, { status: 400, message: CLI_UNAVAILABLE })
     else failStep(error, { status: 502, message: `${CLI_MARK} could not run: ${error.message}` })
@@ -674,6 +699,7 @@ export async function startClaudeCliSession({
     if (!disposed()) {
       const detail = stderr.trim().split('\n').slice(-6).join(' ').slice(0, 800)
       const outdated = /unknown option|unrecognized option|error: option|invalid choice/iu.test(detail)
+      if (!ready && !outdated) return startupFailure('exited', code, killSignal)
       failStep(new Error(detail), {
         status: outdated ? 400 : 502,
         message: outdated ? `${CLI_OUTDATED}: ${detail}` : `${CLI_MARK} exited with ${code ?? killSignal}${detail === '' ? '' : `: ${detail}`}`,
@@ -682,11 +708,7 @@ export async function startClaudeCliSession({
     }
     void dispose('exited')
   })
-  startupTimer = setTimeout(() => {
-    if (sawOutput || disposed()) return
-    failStep(new Error('silent'), { status: 504, message: `${CLI_MARK} printed nothing within ${Math.round(startupTimeoutMs / 1000)}s of starting` })
-    void dispose('startup timeout')
-  }, startupTimeoutMs)
+  startupTimer = setTimeout(() => startupFailure('silent'), startupTimeoutMs)
   startupTimer.unref?.()
 
   return {

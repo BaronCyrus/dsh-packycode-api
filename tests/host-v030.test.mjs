@@ -411,6 +411,21 @@ test(`DSH ${runtimeVersion} does not retry a missing CLI as an HTTP 400`, async 
   assert.deepEqual(failed, [])
 })
 
+test(`DSH ${runtimeVersion} excludes local Claude startup failures from its retry policy`, async t => {
+  const { llm, failed } = await route(t, { claudeCli: {
+    choose: () => true,
+    fetch: async () => Response.json({ error: {
+      type: 'invalid_request_error', message: 'dsh_cli_startup_failed resume-tools silent 90 none EACCES running',
+    } }, { status: 400 }),
+  } })
+  const prepared = await llm.prepareCall({ provider: 'packycode', model: 'claude-sonnet-5-5' })
+  const { failure } = await send(prepared)
+  assert.equal(failure.code, 'PI_AI_ERROR')
+  assert.ok(!prepared.retryPolicy.retryableCodes.includes(failure.code))
+  assert.match(failure.message, /恢复工具结果.*90 秒.*stderr=EACCES/u)
+  assert.deepEqual(failed, [])
+})
+
 test(`DSH ${runtimeVersion} cannot expose a reflected credential in the gateway request ID`, async t => {
   const { llm } = await route(t)
   const prepared = await llm.prepareCall({ provider: 'packycode', model: 'gpt-6.2-sol' })

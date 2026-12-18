@@ -72,6 +72,15 @@ if (resumeId !== undefined && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [`No conversation found with session ID: ${resumeId}`] })
   process.exit(1)
 }
+const startup = process.env.FAKE_CLAUDE_STARTUP
+if (startup && (startup !== 'resume' || resumeId)) {
+  process.stderr.write(`EACCES private-path ${configDir} ${token} Bearer do-not-echo-this\n`)
+  if (startup === 'exit') process.exit(7)
+  if (startup === 'noise') process.stdout.write('launcher banner\n{}\n')
+  process.stdin.resume()
+  await new Promise(resolve => process.stdin.once('end', resolve))
+  process.exit(0)
+}
 const TOOLS = oneShot ? [] : ['Task', 'AskUserQuestion', 'Bash', 'Edit', 'EnterPlanMode', 'ExitPlanMode', 'Read', 'WebFetch', 'WebSearch', 'Write']
 out({ type: 'system', subtype: 'init', claude_code_version: '2.1.295', session_id: sessionId, model: option('--model'), permissionMode: mode, tools: TOOLS })
 
