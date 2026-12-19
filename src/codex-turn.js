@@ -106,14 +106,15 @@ export function codexOutput(stream, model, apiKey) {
     },
     done(hadReceipt = false) {
       flush(false)
-      const answer = message.content.filter(b => b.type === 'text').map(b => b.text).join('')
-      if (!answer.trim()) {
+      if (!message.content.some(b => b.type === 'text' && b.text.trim())) {
         if (!hadReceipt) throw new Error('Codex CLI completed without a final answer.')
         // A successful native turn can end directly after its last tool.
         // DSH needs a nonempty final step. Never report a failed turn as done.
         this.delta('text', 'Codex CLI 本轮已结束，未返回额外文字。请查看上方工具结果。')
         flush(false)
       }
+      // A host overflow must recover exactly what this step displayed, including the notice.
+      const answer = message.content.filter(b => b.type === 'text').map(b => b.text).join('')
       finish('stop')
       return answer
     },

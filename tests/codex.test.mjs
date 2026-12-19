@@ -921,23 +921,97 @@ test('a compacted tool continuation is rejected after changing the sandbox', asy
   assert.equal(state.processCount, 1)
 })
 
-test('a host overflow after a completed native reply delivers only its redacted text once after compaction', async t => {
+for (const [prompt, expected] of [
+  ['oversize-final', 'Saved [result](result.txt) [redacted]'],
+  ['oversize-silent', 'Codex CLI 本轮已结束，未返回额外文字。请查看上方工具结果。'],
+]) test('a host overflow delivers only the completed reply once after compaction: ' + prompt, async t => {
   const { step, receipt, codex, state } = await setup(t)
-  const first = user('oversize-final')
+  const first = user(prompt)
   const call = await step([first])
   const pair = [call.message(), await receipt(call)]
   const stop = await step([first, ...pair])
   assert.equal(stop.finish.failure.code, 'CONTEXT_WINDOW_EXCEEDED')
+  assert.equal(stop.answer, expected)
   const compacted = [checkpoint('compressed'), ...pair, user('host reminder', 'runtime-context')]
   const recovered = await step(compacted)
   assert.equal(recovered.finish.kind, 'stop', recovered.finish.failure?.message)
-  assert.equal(recovered.answer, 'Saved [result](result.txt) [redacted]')
+  assert.equal(recovered.answer, expected)
   assert.equal(recovered.call, undefined)
   assert.equal(recovered.usage.totalTokens, 0)
   assert.equal((await step(compacted)).finish.kind, 'error')
-  assert.equal(codex.stats().live, 0)
+  assert.deepEqual(codex.stats(), { live: 0, opened: 1, continued: 0 })
   assert.equal(state.processCount, 1)
 })
+
+async function overflowAtSteeringPause(t) {
+  const fx = await setup(t)
+  const { step, agent, state, codex, receipt } = fx
+  agent.inbox = { nextStep: [], nextTurn: [user('next task')] }
+  const first = user('oversize-steer')
+  const before = checkpoint('before')
+  const action = await step([before, first])
+  const pair = [action.message(), await receipt(action)]
+  state.activity = () => {
+    state.activity = undefined
+    agent.inbox.nextStep.push(user('new instruction'))
+    codex.wakeForSteering(agent.session.id)
+  }
+  const failed = await step([before, first, ...pair])
+  assert.equal(failed.finish.failure?.code, 'CONTEXT_WINDOW_EXCEEDED')
+  assert.equal(codex.hasPendingTurn(agent.session.id), true)
+  return { ...fx, pair, first }
+}
+
+for (const admitted of [false, true]) test('overflow at a steering pause resumes the same turn with input ' +
+  (admitted ? 'admitted during compaction' : 'still queued'), async t => {
+  const { step, agent, state, codex, pair, http } = await overflowAtSteeringPause(t)
+  const messages = [checkpoint('new'), user('retained older input'), ...pair, user('host reminder', 'runtime-context')]
+  if (!admitted) {
+    // Only the failed attempt was recorded. DSH has no assistant pause yet.
+    const pause = await step(messages)
+    assert.equal(pause.finish.kind, 'stop', pause.finish.failure?.message)
+    assert.equal(pause.usage.totalTokens, 0)
+    assert.equal(pause.call, undefined)
+    assert.equal(codex.hasPendingTurn(agent.session.id), true)
+    assert.match((await step(messages)).finish.failure?.message ?? '', /expired/)
+    messages.push(pause.message())
+  }
+  messages.push(...agent.inbox.nextStep.splice(0))
+  const end = await step(messages)
+  assert.deepEqual(data(end), { notes: [[{ type: 'text', text: 'new instruction' }]], turns: 1, text: 'oversize-steer' })
+  assert.equal(end.call, undefined)
+  assert.equal(agent.inbox.nextTurn.length, 1)
+  assert.equal(codex.hasPendingTurn(agent.session.id), false)
+  assert.equal((await step(messages)).finish.kind, 'error', 'the same input cannot start another native turn')
+  assert.equal((await step([checkpoint('again'), ...pair])).finish.kind, 'error')
+  assert.equal(state.processCount, 1)
+  assert.deepEqual(http, [])
+  await codex.endTurn(agent.session.id)
+  const next = data(await step([...messages, end.message(), agent.inbox.nextTurn.shift()]))
+  assert.deepEqual(next.input.at(-1), { type: 'text', text: 'next task' })
+})
+
+for (const change of ['same history', 'no checkpoint', 'receipt', 'ticket', 'source', 'checkpoint order', 'permissions', 'binary', 'turn end']) {
+  test('an overflowed steering pause cannot authorize a mismatched retry: ' + change, async t => {
+    const { step, agent, codex, pair: [call, shown], first, state } = await overflowAtSteeringPause(t)
+    const summary = checkpoint('changed')
+    let messages = [summary, call, shown]
+    if (change === 'same history') messages = [checkpoint('before'), first, call, shown]
+    if (change === 'no checkpoint') messages = [first, call, shown]
+    if (change === 'receipt') messages[2] = { ...shown, id: 'other' }
+    if (change === 'ticket') messages[2] = { ...shown, toolCallId: 'codex_item_other' }
+    if (change === 'source') messages[2] = { ...shown, source: { kind: 'user' } }
+    if (change === 'checkpoint order') messages = [call, shown, summary]
+    if (change === 'permissions') state.mode = 'workspace-write'
+    if (change === 'binary') state.revision = 2
+    if (change === 'turn end') await codex.endTurn(agent.session.id)
+    const rejected = await step(messages)
+    assert.match(rejected.finish.failure?.message ?? '', /expired/)
+    assert.equal(rejected.call, undefined)
+    assert.equal(state.processCount, 1)
+    assert.equal(agent.inbox.nextStep.length, 1)
+  })
+}
 
 for (const changed of ['unchanged history', 'receipt', 'permissions', 'binary', 'turn end', 'native error']) {
   test('a final answer cannot be redelivered after ' + changed, async t => {

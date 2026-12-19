@@ -492,9 +492,9 @@ test(`DSH ${runtimeVersion} registers settings and composer controls with the Re
   assert.equal(slots.entries('settings.section').length, 0)
 })
 
-test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the active tool chain`, async t => {
+async function codexCompaction(t, prompt, open, reasoningEffort = 'high') {
   const { BlockAssembler, createAssistantMessage, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')
-  const config = { provider: 'packycode', model: 'gpt-6.3-astra', reasoningEffort: 'high' }
+  const config = { provider: 'packycode', model: 'gpt-6.3-astra', reasoningEffort }
   const cwd = await mkdtemp(join(tmpdir(), 'codex-compact-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
   const events = []
@@ -521,6 +521,7 @@ test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the ac
   const bridge = plugin.createCodexBridge({ serviceFor: (_, name) => name === 'approval' ? { request: () => 'rejected' } : undefined })
   bridge.attach(agent)
   const codex = plugin.createCodexTransport({
+    open,
     access: request => bridge.access(agent, request),
     binary: () => fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url)),
   })
@@ -535,14 +536,14 @@ test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the ac
     append(createAssistantMessage({ source: config, content: [{ type: 'text', text: 'answer ' + n }] }))
   }
   input('initial runtime', 'runtime-context')
-  input('image-series')
+  input(prompt)
   const current = () => session.surface.nodes.map(seq => session.deriveEventMessage(events[seq]))
   const step = async () => {
     const prepared = await llm.prepareCall(config)
     const builder = new BlockAssembler()
     for await (const chunk of prepared.stream({ ...prepared.config, sessionId: session.id, messages: current(),
       tools: [tool], signal: AbortSignal.timeout(8000) })) builder.push(chunk)
-    assert.notEqual(builder.finish.kind, 'error', builder.finish.failure?.message)
+    if (builder.finish.kind === 'error') return builder.finish.failure
     append(builder.message({ kind: 'model', provider: config.provider, model: config.model }))
     const call = builder.blocks().find(b => b.type === 'tool-call')
     if (!call) return builder.blocks().find(b => b.type === 'text')?.text
@@ -551,8 +552,6 @@ test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the ac
     append(createToolResultMessage({ callId: call.id, content: tool.output.render(args, result), isError: false }))
     return args.detail
   }
-  assert.equal(await step(), 'echo 1')
-  assert.equal(await step(), 'sample.png')
   // Price the first 166 rows at 114,432 tokens without allocating a large fixture.
   ctx.provide('tokenMeter', {
     estimateMessage: () => 100,
@@ -567,6 +566,13 @@ test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the ac
   ctx.provide('sessionProjections', { register: () => ({ stateOf: () => config }) })
   ctx.provide('sessions', {})
   new BasicCompactionEngine(ctx, { retainTokens: 1, thresholdRatio: 0.4 })
+  return { ctx, agent, codex, config, events, step, current, input }
+}
+
+test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the active tool chain`, async t => {
+  const { ctx, agent, codex, config, events, step, current, input } = await codexCompaction(t, 'image-series')
+  assert.equal(await step(), 'echo 1')
+  assert.equal(await step(), 'sample.png')
   await ctx.waterfall('agent/pre-step', { agent, signal: new AbortController().signal, modelSelection: config }, () => Promise.resolve())
   const summary = events.find(e => e.type === 'compaction/summary')
   assert.equal(summary?.data.shadowedSeqs.length, 166)
@@ -577,6 +583,42 @@ test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the ac
   assert.equal(await step(), 'echo 3')
   assert.equal(await step(), 'series complete')
   assert.equal(codex.stats().opened, 2, 'only the original CLI and the isolated summarizer')
+})
+
+test(`DSH ${runtimeVersion} retries Astra step 26 after overflow without replaying any of the 25 operations`, async t => {
+  let prompts = 0, summaries = 0, writes = 0
+  const { ctx, agent, events, step, current } = await codexCompaction(t, 'Generate report', async ({ tools }) => ({
+    close() {},
+    async prompt(blocks, turn) {
+      if (!tools) {
+        summaries++
+        turn.notify('item/completed', { item: { type: 'agentMessage', id: 'summary', text: 'Inspected the project.' } })
+        return
+      }
+      prompts++
+      for (let n = 1; n <= 25; n++) {
+        writes++
+        turn.notify('item/completed', { item: {
+          type: 'commandExecution', id: 'cmd-' + n, command: 'append ' + n, status: 'completed', exitCode: 0,
+        } })
+      }
+      const last = { inputTokens: 1_050_001, cachedInputTokens: 1_000_000, outputTokens: 1 }
+      turn.notify('thread/tokenUsage/updated', { tokenUsage: { last, total: last } })
+      // A successful turn can end with no text after the last command.
+    },
+  }), 'xhigh')
+  for (let n = 1; n <= 25; n++) assert.equal(await step(), 'append ' + n)
+  const receipt = current().at(-1)
+  const failure = await step()
+  assert.equal(failure.code, 'CONTEXT_WINDOW_EXCEEDED')
+  const retry = await ctx.waterfall('agent/request-error', { agent, failure, signal: new AbortController().signal }, () => Promise.resolve())
+  assert.equal(retry?.kind, 'retry')
+  assert.deepEqual(current().map(m => m.role), ['user', 'assistant', 'tool'])
+  assert.equal(current()[0].source.kind, 'compact-checkpoint')
+  assert.equal(current().at(-1).id, receipt.id)
+  assert.match(await step(), /未返回额外文字/)
+  assert.equal(events.filter(event => event.type === 'tool/result').length, 25)
+  assert.deepEqual({ prompts, summaries, writes }, { prompts: 1, summaries: 1, writes: 25 })
 })
 
 for (const calls of [19, 34]) test(`DSH ${runtimeVersion} Astra delivers the answer at step ${calls + 1} after cumulative inputs cross 1M`, async t => {

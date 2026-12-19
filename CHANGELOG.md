@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.8
+
+- Fixed two cases where a Codex CLI step expired after DSH compacted a long conversation for context overflow ([#10](https://github.com/BaronCyrus/dsh-packycode-api/issues/10)). If the native turn finished without extra text after a tool, DSH can now display the completion notice once. If Codex was waiting for additional input, the same turn continues with only the newly admitted messages.
+- Check the original tool receipt, new compaction checkpoint and session settings before recovery. Retrying an already completed input during the same DSH turn cannot start a new Codex thread and repeat the work.
+
 ## 1.8.7
 
 - Use the resolved project directory for Claude Code CLI launches, `PWD`, history rebuilds and saved replies. Opening a workspace through a symbolic link no longer prevents recovery of a completed tool turn.

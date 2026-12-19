@@ -29,26 +29,32 @@ export function codexContinuation(messages) {
   if (last?.role === 'tool' && (last.toolCallId?.startsWith(CODEX_CALL_PREFIX) || last.toolCallId?.startsWith(PLAN_PREFIX))) return last
 }
 
+function matchesReceipt(message, ticket) {
+  return message?.role === 'tool' && message.source?.kind === 'tool' && message.toolCallId === ticket
+}
+
+function compactedBefore(messages, history, boundary, previous) {
+  const checkpoint = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
+  return checkpoint >= 0 && checkpoint < boundary && checkpointKey(history) !== previous
+}
+
 /** DSH appends a tool result and any admitted steering messages in the same
  * step. Accept only the receipt of this turn, then send only the new input. */
-function additionalInput(entry, messages, history) {
-  const boundary = messages.findLastIndex(m => m.role === 'tool' || m.role === 'assistant')
+function additionalInput(entry, messages, history, boundary, ticket) {
   const result = messages[boundary]
-  if (entry.ticket) {
-    if (result?.role !== 'tool' || result.source?.kind !== 'tool' || result.toolCallId !== entry.ticket) throw new Error(EXPIRED)
-  } else if (!entry.waitingForInput) throw new Error(EXPIRED)
-  const anchor = history.findLastIndex(m => m.role === 'user' && m.id === entry.pendingUser)
-  if (anchor >= 0) return history.slice(anchor + 1).filter(m => m.role === 'user')
+  if (ticket) {
+    if (!matchesReceipt(result, ticket)) throw new Error(EXPIRED)
+  } else if (!entry.waitingForInput || result?.role === 'tool') throw new Error(EXPIRED)
 
-  // DSH can replace the initiating message with a summary while keeping
-  // the last tool pair. The active CLI already knows the compacted prefix.
-  // Only a new checkpoint before this step's receipt (or steering pause)
-  // can stand in for the missing anchor. Never send the summary as input.
-  const checkpoint = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
-  if (!entry.pendingUser || checkpoint < 0 || checkpoint >= boundary || checkpointKey(history) === entry.checkpoints) throw new Error(EXPIRED)
-  if (!entry.ticket && (result.role !== 'assistant' || result.source?.provider !== PROVIDER || result.source.model !== entry.model)) throw new Error(EXPIRED)
+  // Only a new checkpoint before the receipt or pause can replace the
+  // initiating user message. The live CLI already knows that prefix.
+  const anchor = history.findLastIndex(m => m.role === 'user' && m.id === entry.pendingUser)
+  if (anchor < 0) {
+    if (!entry.pendingUser || !compactedBefore(messages, history, boundary, entry.checkpoints)) throw new Error(EXPIRED)
+    if (!ticket && (result.role !== 'assistant' || result.source?.provider !== PROVIDER || result.source.model !== entry.model)) throw new Error(EXPIRED)
+  }
   const admitted = new Set(messages.slice(boundary + 1).filter(m => m.role === 'user').map(m => m.id))
-  return history.filter(m => m.role === 'user' && admitted.has(m.id))
+  return history.slice(anchor + 1).filter(m => m.role === 'user' && admitted.has(m.id))
 }
 
 /** Describe the foreground turn without retaining any message, path or native id. */
@@ -77,6 +83,9 @@ function effortFor(options, request) {
 export function createCodexTransport({ binary = locateCodex, access = () => ({}), open = openCodexSession, observeFailure, launch, revision, groupsFor } = {}) {
   const sessions = new Map()
   const interrupted = new Map()
+  // A checkpoint can force a new CLI thread even for an identical step.
+  // Keep the completed input id until DSH ends the turn, across CLI disposal.
+  const completedToolInputs = new Map()
   const plans = new Map()
   const live = new Set()
   const cleanups = new Set()
@@ -199,16 +208,21 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     ])
     let entry = id ? sessions.get(id) : undefined
     if (entry?.busy) throw new Error('This Codex session is already busy.')
-    // DSH retries the rejected final step after replacing its history prefix.
-    // The native turn has already ended, so there is no tool to run or resume.
-    if (entry?.undelivered) {
-      const saved = entry.undelivered
+    // A rejected stop leaves no assistant message. The retry must still refer
+    // to the exact receipt, even if DSH has since admitted more user input.
+    const boundary = request.messages.findLastIndex(m => m.role === 'tool' || m.role === 'assistant')
+    const receipt = request.messages[boundary]
+    const saved = entry?.undelivered
+    if (saved) {
       entry.undelivered = undefined
-      const checkpoint = request.messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
-      if (entry.identity === identity && entry.contextWindow === model.contextWindow && entry.revision === revision?.()
-        && result?.source?.kind === 'tool' && result.toolCallId === saved.ticket && result.id === saved.receipt
-        && checkpoint >= 0 && checkpoint < request.messages.lastIndexOf(result) && checkpointKey(history) !== saved.checkpoints
-        && (!user || user === saved.user)) {
+      const sameStep = saved.steering ? entry.turn && entry.waitingForInput : !user || user === saved.user
+      if (!sameStep || entry.identity !== identity || entry.contextWindow !== model.contextWindow || entry.revision !== revision?.()
+        || !matchesReceipt(receipt, saved.ticket) || receipt.id !== saved.receipt
+        || !compactedBefore(request.messages, history, boundary, saved.checkpoints)) {
+        dispose(entry)
+        throw new Error(EXPIRED)
+      }
+      if (!saved.steering) {
         options.signal?.throwIfAborted()
         dispose(entry)
         output.start()
@@ -217,6 +231,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         return
       }
     }
+    if (!entry?.turn && user && completedToolInputs.get(id) === user) throw new Error(EXPIRED)
     if (planResult) {
       const plan = plans.get(id)
       if (!plan || plan.owner !== owner || plan.user !== user || plan.id !== result.toolCallId || result.source?.kind !== 'tool') throw new Error(EXPIRED)
@@ -249,8 +264,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         role: 'assistant', text: 'Previous run interrupted. Tools may already have changed the workspace. Verify their effects before continuing.',
       })
     }
-    const ticket = entry?.ticket
-    const additions = continuation ? additionalInput(entry, request.messages, history) : undefined
+    // A rejected steering pause keeps the live turn. Reuse the receipt only
+    // for this step's input boundary, never issue another tool call for it.
+    const ticket = entry?.ticket ?? saved?.ticket
+    const additions = continuation ? additionalInput(entry, request.messages, history, boundary, ticket) : undefined
     const blocks = additions ? additions.flatMap(m => m.blocks) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {
@@ -271,6 +288,11 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     entry.busy = true
     const signal = entry.controller.signal
     const cancel = () => dispose(entry)
+    function saveOnOverflow(outcome) {
+      if (!request.codexDelivery || !ticket || !receipt?.id || receipt.toolCallId !== ticket) return
+      const step = { ticket, receipt: receipt.id, user, checkpoints: checkpointKey(history), ...outcome }
+      request.codexDelivery.onOverflow = () => { entry.undelivered = step }
+    }
     options.signal?.addEventListener('abort', cancel, { once: true })
     try {
       options.signal?.throwIfAborted()
@@ -339,6 +361,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         }
         if (delivered.steering) {
           entry.waitingForInput = true
+          saveOnOverflow({ steering: true })
           output.yieldForInput()
           return
         }
@@ -358,10 +381,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       } else {
         if (delivered.plan) output.delta('text', delivered.plan)
         const text = output.done(entry.hadReceipt)
-        if (request.codexDelivery && ticket && result?.id && result.toolCallId === ticket && text.trim() && text.length <= 4_194_304) {
-          const saved = { ticket, receipt: result.id, user, checkpoints: checkpointKey(history), text }
-          request.codexDelivery.onOverflow = () => { entry.undelivered = saved }
-        }
+        if (id && entry.hadReceipt && entry.pendingUser) completedToolInputs.set(id, entry.pendingUser)
+        if (text.length <= 4_194_304) saveOnOverflow({ text })
       }
       // A follow-up can itself fail before its first tool. Only a successful
       // turn supersedes the boundary protecting the earlier actions.
@@ -426,6 +447,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     },
     endTurn(id) {
       plans.delete(String(id))
+      completedToolInputs.delete(String(id))
       const entry = sessions.get(String(id))
       if (entry) entry.undelivered = undefined
       if (entry && (entry.turn || entry.busy || !entry.lastUser)) return dispose(entry)
@@ -437,12 +459,14 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       // occupy its reusable chat slot. Dispose them only when the session ends.
       const closed = [...live].filter(entry => entry.session === session).map(dispose)
       interrupted.delete(session)
+      completedToolInputs.delete(session)
       plans.delete(session)
       return Promise.all(closed)
     },
     async close() {
       for (const entry of live) dispose(entry)
       interrupted.clear()
+      completedToolInputs.clear()
       plans.clear()
       incidents.length = 0
       latestUsage.clear()

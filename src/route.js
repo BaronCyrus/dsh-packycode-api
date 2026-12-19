@@ -94,8 +94,8 @@ export function withoutReviewTemperature(options) {
 async function* classifyRouteFailures(stream, failureCodes, delivery) {
   for await (const chunk of stream) {
     const failure = chunk.type === 'finish' && chunk.reason?.kind === 'error' ? chunk.reason.failure : undefined
-    // The adapter can reject an otherwise completed CLI answer at settlement.
-    // Only an actual host overflow may arm a one-shot, text-only redelivery.
+    // Only a host overflow may arm recovery of a completed answer or a
+    // steering pause that DSH rejected before recording its assistant step.
     if (chunk.type === 'finish' && delivery?.onOverflow) {
       if (failure?.code === 'CONTEXT_WINDOW_EXCEEDED') delivery.onOverflow()
       delete delivery.onOverflow

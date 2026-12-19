@@ -213,10 +213,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     else if (text === 'plan-access') finish('', 'HTTP 403 usage_not_included ' + secret)
     else if (text === 'bare') finish('', 'HTTP 403 Forbidden ' + secret)
     else if (text.startsWith('Summarize the following conversation data')) finish('Previously inspected the project.')
-    else if (text === 'oversize-final' || text === 'native-overflow') {
+    else if (['oversize-final', 'oversize-silent', 'oversize-steer', 'native-overflow'].includes(text)) {
       action(1)
       const last = { inputTokens: 1_100_000, cachedInputTokens: 1_000_000, outputTokens: 30, totalTokens: 1_100_030 }
-      if (text === 'native-overflow') finish('', 'context_length_exceeded', { total: last, last })
+      if (text === 'oversize-steer') {
+        event('thread/tokenUsage/updated', { tokenUsage: { total: last, last } })
+        event('item/completed', { item: { type: 'agentMessage', id: 'progress', phase: 'commentary', text: 'Waiting for input' } })
+      } else if (text === 'oversize-silent') finish('', undefined, { total: last, last })
+      else if (text === 'native-overflow') finish('', 'context_length_exceeded', { total: last, last })
       else finish('Saved [result](result.txt) ' + secret, undefined, { total: last, last })
     } else if (text === 'policy-after-commands') {
       action(1)
