@@ -90,6 +90,18 @@ export function withoutReviewTemperature(options) {
   return rest
 }
 
+/** pi-ai throws the watchdog failure outside the provider stream. Don't
+ * schedule another attempt when the native turn cannot safely be recovered. */
+async function* codexTimeouts(stream, delivery) {
+  try {
+    yield* stream
+  } catch (error) {
+    if (error?.code !== 'TIMEOUT' || !delivery.terminalIdle || delivery.callerSignal?.aborted) throw error
+    throw new LlmError(error.message + '。Codex CLI 等待响应超时，工具可能已经执行。已停止自动重试，请核对工作区后再继续。' +
+      ' / Codex timed out after tool activity. Check the workspace before continuing.', 'CODEX_IDLE_TIMEOUT')
+  }
+}
+
 /** Preserve policy refusals and retryable upstream stream/server errors as distinct categories. */
 async function* classifyRouteFailures(stream, failureCodes, delivery) {
   for await (const chunk of stream) {
@@ -299,7 +311,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
   const inContext = (options, send, limit) => {
     const gemini = isAntigravityModel(options.model) ? ANTIGRAVITY_MODELS[options.model] : undefined
     const gpt = codex && isGptResponsesModel(options.model)
-    const delivery = gpt && !options.purpose ? {} : undefined
+    const delivery = gpt && !options.purpose ? { callerSignal: options.signal } : undefined
     const clarified = clarifyWorkingDirectory(withoutReviewTemperature(options), resolveWorkingDirectory)
     const cwd = workingDirectoryOf(resolveWorkingDirectory, options.sessionId)
     const checkpoint = isClaudeModel(options.model) && Array.isArray(options.messages)
@@ -337,7 +349,8 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
     const routed = gemini && options.purpose !== 'session-title' && (gemini.efforts.length === 1 || clarified.reasoningEffort === undefined)
       ? { ...clarified, reasoningEffort: gemini.defaultEffort }
       : context.codexTool ? { ...clarified, tools: clarified.tools.filter(tool => tool.name !== CODEX_TOOL) } : clarified
-    return classifyRouteFailures(withRequestContext(context, send(routed)), failureCodes, delivery)
+    const stream = withRequestContext(context, send(routed))
+    return classifyRouteFailures(delivery ? codexTimeouts(stream, delivery) : stream, failureCodes, delivery)
   }
 
   // DSH resolves the current window before each step to decide whether to

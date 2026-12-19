@@ -4,6 +4,7 @@ import { codexActivity, isCodexAction } from './codex-tool-presentation.js'
 import { CODEX_TOOL } from './codex-agent.js'
 
 const count = n => Number.isSafeInteger(n) && n >= 0
+const PROGRESS_INTERVAL_MS = 10_000
 
 /** Codex includes cache hits in inputTokens, and reasoning in outputTokens. */
 function usageSample(raw) {
@@ -51,6 +52,7 @@ export function codexOutput(stream, model, apiKey) {
     content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost }, stopReason: 'stop',
   }
   const redactor = createDeltaRedactor([apiKey])
+  const answer = () => message.content.filter(b => b.type === 'text').map(b => b.text).join('')
   let block, field
   const push = (type, data) => stream.push({ type, contentIndex: message.content.length - 1, ...data, partial: message })
   const append = delta => {
@@ -85,6 +87,14 @@ export function codexOutput(stream, model, apiKey) {
     usage(sample) {
       message.usage = { ...sample, cost }
     },
+    // DSH discards the failed attempt. Carry just its visible text and
+    // usage into the new stream. Re-feed the held suffix through delta()
+    // so a credential split across the timeout is still redacted together.
+    pause() {
+      const text = answer()
+      if (text.length > 4_194_304) return
+      return { text: text + (block?.type === 'text' ? redactor.flush() : ''), usage: message.usage }
+    },
     call({ id, args, name = CODEX_TOOL }) {
       flush()
       const toolCall = { type: 'toolCall', id, name, arguments: {} }
@@ -114,9 +124,8 @@ export function codexOutput(stream, model, apiKey) {
         flush(false)
       }
       // A host overflow must recover exactly what this step displayed, including the notice.
-      const answer = message.content.filter(b => b.type === 'text').map(b => b.text).join('')
       finish('stop')
-      return answer
+      return answer()
     },
     error(error, aborted) {
       flush()
@@ -135,7 +144,9 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
   const receipts = new Set()
   const clean = text => redactSecrets(text, [apiKey])
   const queue = []
-  let bytes = 0, wake, ranTool = false, completedAction = false, plan
+  let bytes = 0, wake, ranTool = false, completedAction = false, plan, prompts = 0
+  let lastProgress = Date.now(), lastActivity, lastActivityAt, totalTokens = 0
+  let readerTimedOut = false
   const notify = () => { wake?.(); wake = undefined }
   signal.addEventListener('abort', notify, { once: true })
   function emit(event) {
@@ -145,32 +156,61 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
     queue.push(event)
     notify()
   }
+  function activity(kind) {
+    lastActivity = kind
+    lastActivityAt = Date.now()
+  }
+  // Only activity from this native turn can refresh DSH's idle watchdog.
+  // Coalesce high-volume deltas and never project reasoning or raw output.
+  function progress(kind) {
+    activity(kind)
+    if (!access.receipt || lastActivityAt - lastProgress < PROGRESS_INTERVAL_MS) return
+    lastProgress = lastActivityAt
+    emit({ type: 'thinking', text: '\nCodex CLI · ' + (kind === 'retry' ? '正在重试请求…' : '正在处理…') + '\n' })
+  }
   function onEvent(method, params) {
     const { item, itemId, delta } = params
+    if (method === 'item/reasoning/textDelta' || method === 'item/reasoning/summaryTextDelta') {
+      if (delta) progress('reasoning')
+    } else if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
+      if (delta) progress('tool-output')
+    } else if (method === 'item/mcpToolCall/progress' && params.message) progress('tool-output')
+    else if (method === 'item/plan/delta' && delta) progress('plan')
+    if ((method === 'item/started' || method === 'item/completed') && item.type === 'reasoning') progress('reasoning')
     if (method === 'thread/tokenUsage/updated') {
       // Preserve event order even when several receipts and the final
       // answer are already buffered before DSH asks for its next step.
       const sample = meter(params.tokenUsage, ranTool)
       if (sample) emit({ type: 'usage', sample })
+      const total = params.tokenUsage?.total?.totalTokens
+      if (count(total) && total > totalTokens) {
+        totalTokens = total
+        progress('usage')
+      }
       return
     }
     if (method === 'item/started') {
       if (isCodexAction(item.type)) {
         ranTool = true
+        activity('tool-started')
         emit({ type: 'thinking', text: '\nCodex CLI · ' + codexActivity(item, clean).args.detail + '\n' })
       }
       items.set(item.id, item)
     }
     if (method === 'item/agentMessage/delta') {
       streamed.add(itemId)
-      emit({ type: items.get(itemId)?.phase === 'commentary' ? 'thinking' : 'text', text: delta })
+      const commentary = items.get(itemId)?.phase === 'commentary'
+      activity(commentary ? 'commentary' : 'reply')
+      emit({ type: commentary ? 'thinking' : 'text', text: delta })
     }
     if (method === 'item/fileChange/patchUpdated' && items.get(itemId)?.type === 'fileChange' && Array.isArray(params.changes)) {
       items.set(itemId, { ...items.get(itemId), changes: params.changes })
+      progress('tool-output')
     }
     if (method === 'item/completed') {
       items.delete(item.id)
       if (item.type === 'agentMessage' && !streamed.has(item.id)) {
+        activity(item.phase === 'commentary' ? 'commentary' : 'reply')
         emit({ type: item.phase === 'commentary' ? 'thinking' : 'text', text: item.text })
       }
       if (item.type === 'plan' && item.text) plan = clean(item.text)
@@ -179,32 +219,45 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
         const receiptId = JSON.stringify([params.turnId, item.id])
         if (item.id && receipts.has(receiptId)) return
         if (item.id) receipts.add(receiptId)
-        if (item.status === 'completed' && (item.type !== 'commandExecution' || item.exitCode === 0)) completedAction = true
-        if (access.receipt) emit({ type: 'receipt', ...codexActivity(item, clean) })
+        activity('receipt')
+        const succeeded = item.status === 'completed' && (item.type !== 'commandExecution' || item.exitCode === 0)
+        if (succeeded) completedAction = true
+        if (access.receipt) emit({ type: 'receipt', succeeded, ...codexActivity(item, clean) })
       }
     }
   }
   void cli.prompt(blocks, {
-    signal, effort, serviceTier, plan: access.plan, lateCount, mayContinue,
-    notify: onEvent,
+    signal, effort, serviceTier, plan: access.plan, lateCount,
+    // The original CLI may finish its own validated network retry. Once
+    // detached, the plugin must never start an empty-input continuation.
+    mayContinue: mayContinue && (source => (!readerTimedOut || source === 'cli') && mayContinue()),
+    notify: onEvent, onRetry: () => progress('retry'),
     async respond(method, params) {
       const item = items.get(params.itemId)
       const raw = JSON.stringify(item ?? {})
       if (raw !== clean(raw)) return
-      const answer = await access.respond?.(method, params, signal, item)
-      if (answer?.decision === 'accept' || Object.keys(answer?.permissions ?? {}).length) ranTool = true
-      return answer
+      prompts++
+      try {
+        const answer = await access.respond?.(method, params, signal, item)
+        if (answer?.decision === 'accept' || Object.keys(answer?.permissions ?? {}).length) ranTool = true
+        return answer
+      } finally { prompts-- }
     },
   }).then(() => emit({ type: 'done' }), error => emit({ type: 'error', error }))
   return {
     wakeForSteering: notify,
+    detachReader() { readerTimedOut = true; notify() },
     get ranTool() { return ranTool },
     get pendingAction() { return [...items.values()].some(item => isCodexAction(item.type)) },
+    get awaitingDecision() { return prompts > 0 },
+    get lastActivity() { return lastActivity },
+    get nativeIdleMs() { return lastActivityAt === undefined ? undefined : Math.max(0, Date.now() - lastActivityAt) },
     get completedAction() { return completedAction },
     get toolCount() { return receipts.size },
-    async deliver(output) {
+    async deliver(output, stepSignal) {
       for (;;) {
         signal.throwIfAborted()
+        stepSignal?.throwIfAborted()
         const event = queue.shift()
         if (!event && access.hasSteering?.()) return { steering: true }
         if (!event) { await new Promise(resolve => { wake = resolve }); continue }
@@ -213,12 +266,16 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
           output.usage(event.sample)
           continue
         }
-        if (event.type === 'receipt') return { ticket: access.receipt(event.args, event.text, event.meta) }
+        if (event.type === 'receipt') {
+          lastProgress = Date.now()
+          return { ticket: access.receipt(event.args, event.text, event.meta), succeeded: event.succeeded }
+        }
         if (event.type === 'done' || event.type === 'error') {
           signal.removeEventListener('abort', notify)
           if (event.type === 'error') throw event.error
           return { plan }
         }
+        lastProgress = Date.now()
         output.delta(event.type, event.text)
       }
     },

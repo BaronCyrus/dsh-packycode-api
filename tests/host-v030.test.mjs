@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { setImmediate as tick } from 'node:timers/promises'
 import vm from 'node:vm'
 
 import {
@@ -80,11 +81,11 @@ test(`DSH ${runtimeVersion} loads the PackyCode profile bundle without an exempt
   assert.deepEqual(composeEntries(profile.layers.map(layer => layer.patches)), [{ id: 'packycode-api', name: manifest.name }])
 })
 
-async function route(t, { attachments, claudeCli, codex, resolveWorkingDirectory, getGptContextWindow } = {}) {
+async function route(t, { attachments, claudeCli, codex, resolveWorkingDirectory, getGptContextWindow, getRouteSettings } = {}) {
   const ring = new plugin.PackyCodeKeyRing(fakeCredentials())
   const failed = []
   const adapter = plugin.createRouteAdapter({
-    ring, resolveAttachments: () => attachments, claudeCli, codex, resolveWorkingDirectory, getGptContextWindow,
+    ring, resolveAttachments: () => attachments, claudeCli, codex, resolveWorkingDirectory, getGptContextWindow, getRouteSettings,
     keys: {
       active: () => ring.activeKey(), forRequest: (_model, key) => key,
       idOf: () => 'key', groupsOf: () => ['codex'],
@@ -491,6 +492,230 @@ test(`DSH ${runtimeVersion} registers settings and composer controls with the Re
   await fiber.dispose()
   assert.equal(slots.entries('settings.section').length, 0)
 })
+
+// Keep the real pi-ai idle watchdog and advance only its clock. The native
+// producer stays independent of the DSH step that is consuming its output.
+async function idleCodex(t, { maxRetries = 20, success = true } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { BlockAssembler, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')
+  const config = { provider: 'packycode', model: 'gpt-6.3-astra', reasoningEffort: 'high' }
+  const sessionId = 'codex-idle'
+  const state = { starts: 0, writes: 0, closes: 0, steers: 0, sandbox: 'workspace-write' }
+  let tool, native
+  const finished = Promise.withResolvers()
+  const controller = new AbortController()
+  const agent = { session: { id: sessionId }, ctx: { tools: { register(def) { tool = def; return () => {} } } } }
+  const services = {
+    approval: { request: () => 'rejected' },
+    sandboxPolicy: { resolve: () => ({ mode: state.sandbox }) },
+  }
+  const bridge = plugin.createCodexBridge({ serviceFor: (_, name) => services[name] })
+  bridge.attach(agent)
+  const action = { type: 'commandExecution', id: 'write', command: 'append once', status: 'completed', exitCode: success ? 0 : 1 }
+  const codex = plugin.createCodexTransport({
+    binary: () => 'fixture', revision: () => state.revision, access: request => bridge.access(agent, request),
+    open: async () => ({
+      close() { state.closes++; finished.resolve() },
+      async steer() { state.steers++; return true },
+      async prompt(blocks, turn) {
+        state.starts++
+        native = turn
+        state.writes++
+        turn.notify('item/completed', { item: action })
+        await finished.promise
+      },
+    }),
+  })
+  t.after(async () => { bridge.close(); await codex.close() })
+  const { llm } = await route(t, { codex, resolveWorkingDirectory: () => process.cwd(), getRouteSettings: () => ({ maxRetries }) })
+  const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'test request' }] })]
+  const step = async () => {
+    const prepared = await llm.prepareCall(config)
+    const builder = new BlockAssembler()
+    for await (const chunk of prepared.stream({ ...prepared.config, sessionId, messages, tools: [tool], signal: controller.signal })) {
+      builder.push(chunk)
+    }
+    return builder
+  }
+  const first = await step()
+  assert.equal(first.finish.kind, 'tool-calls')
+  const call = first.blocks().find(b => b.type === 'tool-call')
+  const args = JSON.parse(call.arguments)
+  const shown = await tool.execute(args, { agent, callId: call.id })
+  messages.push(first.message({ kind: 'model', ...config }), createToolResultMessage({
+    callId: call.id, content: tool.output.render(args, shown), isError: false,
+  }))
+  const reply = text => native.notify('item/agentMessage/delta', { itemId: 'answer', delta: text })
+  const advance = async ms => { await tick(); t.mock.timers.tick(ms); await tick() }
+  return {
+    state, codex, sessionId, step, controller, messages, advance, notify: native.notify, reply, onRetry: native.onRetry,
+    mayContinue: native.mayContinue,
+    events: () => codex.events(sessionId),
+    finish(text) { native.notify('item/completed', { item: action }); reply(text); finished.resolve() },
+  }
+}
+
+for (const timing of ['during backoff', 'after retry']) test(`DSH ${runtimeVersion} reattaches after 600s of Codex silence: ${timing}`, async t => {
+  const fx = await idleCodex(t)
+  const waiting = fx.step()
+  await tick()
+  if (timing === 'after retry') {
+    fx.notify('item/completed', { item: { type: 'agentMessage', phase: 'commentary', id: 'note', text: 'Checking' } })
+    fx.reply('Saved ')
+  }
+  await fx.advance(600_000)
+  assert.equal((await waiting).finish.failure.code, 'TIMEOUT')
+  assert.equal(fx.codex.hasPendingTurn(fx.sessionId), true)
+  assert.equal(fx.mayContinue('continuation'), false)
+  assert.equal(fx.events()[0].activity, timing === 'after retry' ? 'reply' : 'receipt')
+  assert.equal(fx.events()[0].nativeIdleMs, 600_000)
+  if (timing === 'during backoff') fx.finish('Saved once')
+  await fx.advance(500)
+  const retry = fx.step()
+  await tick()
+  assert.equal(fx.mayContinue('continuation'), false)
+  if (timing === 'after retry') fx.finish('once')
+  const result = await retry
+  assert.equal(result.finish.kind, 'stop', result.finish.failure?.message)
+  assert.equal(result.blocks().filter(b => b.type === 'text').map(b => b.text).join(''), 'Saved once')
+  assert.equal(result.blocks().some(b => b.type === 'tool-call'), false)
+  assert.equal((await fx.step()).finish.kind, 'error')
+  assert.deepEqual(fx.events().map(e => [e.kind, e.timeoutMs, e.outcome]), [['idle-timeout', 600_000, 'recovered']])
+  assert.equal(fx.state.starts, 1)
+  assert.equal(fx.state.writes, 1)
+  assert.equal(fx.state.steers, 0)
+})
+
+test(`DSH ${runtimeVersion} only real native progress extends the idle interval, without disclosing private data`, async t => {
+  const fx = await idleCodex(t)
+  const waiting = fx.step()
+  await fx.advance(100_000)
+  fx.notify('item/started', { item: { id: 'private', type: 'reasoning' } })
+  await fx.advance(450_000)
+  fx.notify('item/reasoning/textDelta', { itemId: 'private', delta: 'private reasoning fragment' })
+  await fx.advance(400_000)
+  fx.notify('item/completed', { item: { id: 'private', type: 'reasoning' } })
+  await fx.advance(350_000)
+  fx.finish('finished')
+  const result = await waiting
+  assert.equal(result.finish.kind, 'stop', result.finish.failure?.message)
+  assert.doesNotMatch(JSON.stringify([result.blocks(), fx.events()]), /private reasoning fragment/)
+  assert.equal(fx.state.starts, 1)
+})
+
+test('unchanged token counters and unrelated notifications cannot disguise a stalled Codex turn', async t => {
+  const fx = await idleCodex(t)
+  const waiting = fx.step()
+  const tokenUsage = { total: { inputTokens: 40, outputTokens: 2, totalTokens: 42 } }
+  await fx.advance(500_000)
+  fx.notify('thread/tokenUsage/updated', { tokenUsage })
+  await fx.advance(500_000)
+  fx.notify('thread/tokenUsage/updated', { tokenUsage })
+  fx.notify('thread/status/changed', { status: { type: 'active' } })
+  await fx.advance(100_001)
+  assert.equal((await waiting).finish.failure.code, 'TIMEOUT')
+  assert.equal(fx.events()[0].activity, 'usage')
+  assert.equal(fx.events()[0].nativeIdleMs, 600_001)
+  fx.controller.abort()
+})
+
+test('a user cancellation during the second wait closes the original Codex process', async t => {
+  const fx = await idleCodex(t)
+  const first = fx.step()
+  await fx.advance(600_000)
+  assert.equal((await first).finish.failure.code, 'TIMEOUT')
+  const retry = fx.step()
+  await tick()
+  fx.controller.abort()
+  assert.equal((await retry).finish.kind, 'aborted')
+  assert.equal(fx.events()[0].outcome, 'cancelled')
+  assert.equal(fx.codex.stats().live, 0)
+  assert.equal(fx.state.starts, 1)
+})
+
+test('Codex redacts a split credential even when the reader changes mid-answer', async t => {
+  const fx = await idleCodex(t)
+  const first = fx.step()
+  await tick()
+  fx.reply('Result: fixture-')
+  await fx.advance(600_000)
+  assert.equal((await first).finish.failure.code, 'TIMEOUT')
+  const retry = fx.step()
+  await tick()
+  fx.finish('credential done')
+  const answer = await retry
+  assert.equal(answer.blocks().find(b => b.type === 'text').text, 'Result: [redacted] done')
+  assert.doesNotMatch(JSON.stringify(fx.events()), /fixture-|credential|test request|append once|codex-idle/)
+})
+
+test('real tool output and native retries count as activity without streaming command data', async t => {
+  const fx = await idleCodex(t)
+  const step = fx.step()
+  await fx.advance(550_000)
+  fx.onRetry()
+  await fx.advance(500_000)
+  const item = { type: 'commandExecution', id: 'next', command: 'read' }
+  fx.notify('item/started', { item })
+  await fx.advance(500_000)
+  for (let n = 0; n < 100; n++) fx.notify('item/commandExecution/outputDelta', { itemId: item.id, delta: 'private command data' })
+  await fx.advance(500_000)
+  fx.notify('item/completed', { item: { ...item, status: 'completed', exitCode: 0 } })
+  const next = await step
+  assert.equal(next.finish.kind, 'tool-calls')
+  const blocks = JSON.stringify(next.blocks())
+  assert.doesNotMatch(blocks, /private command data/)
+  assert.equal(blocks.match(/正在处理/g)?.length, 1)
+  assert.equal(fx.state.starts, 1)
+})
+
+for (const unsafe of ['disabled', 'unsuccessful tool', 'pending tool', 'second timeout']) {
+  test('a Codex idle timeout stops without replay on ' + unsafe, async t => {
+    const fx = await idleCodex(t, { maxRetries: unsafe === 'disabled' ? 0 : 20, success: unsafe !== 'unsuccessful tool' })
+    let waiting = fx.step()
+    await tick()
+    if (unsafe === 'pending tool') fx.notify('item/started', { item: { type: 'commandExecution', command: 'unsettled', id: 'pending' } })
+    await fx.advance(600_000)
+    if (unsafe === 'second timeout') {
+      assert.equal((await waiting).finish.failure.code, 'TIMEOUT')
+      waiting = fx.step()
+      await fx.advance(600_000)
+    }
+    const failure = (await waiting).finish.failure
+    assert.equal(failure.code, 'CODEX_IDLE_TIMEOUT')
+    assert.match(failure.message, /600000ms.*超时/)
+    assert.equal(fx.codex.stats().live, 0)
+    assert.equal((await fx.step()).finish.kind, 'error')
+    assert.equal(fx.state.starts, 1)
+    assert.equal(fx.state.writes, 1)
+    assert.equal(fx.state.steers, 0)
+    assert.equal(fx.events().at(-1).outcome, 'failed')
+  })
+}
+
+for (const change of ['receipt', 'ticket', 'user', 'checkpoint', 'permissions', 'binary', 'turn end', 'cancel', 'abandoned']) {
+  test('a timed-out Codex reader cannot resume after a change to ' + change, async t => {
+    const fx = await idleCodex(t)
+    const first = fx.step()
+    await fx.advance(600_000)
+    assert.equal((await first).finish.failure.code, 'TIMEOUT')
+    const messages = fx.messages
+    if (change === 'receipt') messages[2] = { ...messages[2], id: 'different' }
+    if (change === 'ticket') messages[2] = { ...messages[2], toolCallId: 'codex_item_other' }
+    if (change === 'user') messages[0] = { ...messages[0], id: 'different' }
+    if (change === 'checkpoint') messages.unshift(createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'new' }, content: [{ type: 'text', text: 'Earlier' }] }))
+    if (change === 'permissions') fx.state.sandbox = 'read-only'
+    if (change === 'binary') fx.state.revision = 2
+    if (change === 'turn end') await fx.codex.endTurn(fx.sessionId)
+    if (change === 'cancel') fx.controller.abort()
+    if (change === 'abandoned') await fx.advance(30_001)
+    if (['cancel', 'abandoned', 'turn end'].includes(change)) assert.equal(fx.codex.stats().live, 0)
+    else assert.equal((await fx.step()).finish.kind, 'error')
+    assert.equal(fx.codex.stats().live, 0)
+    assert.equal(fx.state.starts, 1)
+    assert.equal(fx.state.steers, 0)
+    assert.equal(fx.state.writes, 1)
+  })
+}
 
 async function codexCompaction(t, prompt, open, reasoningEffort = 'high') {
   const { BlockAssembler, createAssistantMessage, createToolResultMessage } = hostRequire('@deepseek-ai/dsh-llm')

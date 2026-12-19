@@ -138,6 +138,8 @@ test('Codex diagnostics show delivery counts and distinguish successful, failed 
   const codex = [
     { ...base, kind: 'steering', submitted: 3, confirmed: 2, outcome: 'unconfirmed' },
     { ...base, kind: 'steering', submitted: 1, confirmed: 1, outcome: 'confirmed' },
+    { ...base, kind: 'idle-timeout', timeoutMs: 600_000, retry: true, outcome: 'recovered' },
+    { ...base, kind: 'idle-timeout', timeoutMs: 30_000, retry: false, outcome: 'failed' },
     ...['recovered', 'cancelled', 'failed'].map(outcome => ({
       ...base, kind: 'transport', retry: true, status: 503, retrySource: 'continuation', attempt: 1, outcome, toolCount: 5,
     })),
@@ -145,6 +147,7 @@ test('Codex diagnostics show delivery counts and distinguish successful, failed 
   const page = await diagnosticsFixture(t, { codex })
   await page.click(zh.diagGenerate)
   for (const label of [zh.codexSteering, '2/3', '1/1', zh.codexSteerConfirmed, zh.codexSteerUnconfirmed, zh.codexContinue,
+    zh.codexIdleTimeout, '600s', zh.codexReattach, '30s', zh.codexStopped,
     zh.codexRecovered, zh.codexCancelled, zh.codexRetryFailed, zh.codexReceiptCount + ' 5', '#1']) assert.ok(text(page.card()).includes(label))
   await page.click(zh.diagCopy)
   assert.deepEqual(JSON.parse(page.copied[0]).codex, codex)

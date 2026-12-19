@@ -43,13 +43,15 @@ function CodexWindow({ usage, t }) {
 }
 
 function CodexEventStatus({ event, t }) {
-  const outcome = OUTCOMES[event.outcome]
+  const idle = event.kind === 'idle-timeout'
+  const outcome = idle && !event.retry ? 'codexStopped' : OUTCOMES[event.outcome]
   const ok = event.outcome === 'confirmed' || event.outcome === 'recovered'
   const neutral = event.outcome === 'pending' || event.outcome === 'cancelled' || (event.retry && !outcome)
   const label = event.kind === 'steering'
     ? [t('codexSteering'), event.confirmed + '/' + event.submitted]
     : [event.status && 'HTTP ' + event.status,
-      event.retry && t(event.retrySource === 'continuation' ? 'codexContinue' : 'codexRetry'),
+      idle && t('codexIdleTimeout'), idle && event.timeoutMs && event.timeoutMs / 1000 + 's',
+      event.retry && t(idle ? 'codexReattach' : event.retrySource === 'continuation' ? 'codexContinue' : 'codexRetry'),
       event.attempt && '#' + event.attempt,
       !event.retry && event.kind === 'transport' && t(event.stage === 'before-tool' ? 'codexRetryFailed' : 'codexInterrupted'),
       REASONS[event.kind] && t(REASONS[event.kind])]

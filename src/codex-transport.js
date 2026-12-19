@@ -19,6 +19,9 @@ const RETAINED = '原线程已保留，可发新消息继续。 / Send a new mes
 const PLAN_PREFIX = 'codex_plan_'
 const RESUME = 'Continue the unfinished task. First check the current workspace and prior results. Do not repeat actions that have already taken effect.'
 const STEER_UNKNOWN = 'Codex CLI 未确认补充消息，已停止自动重发。请检查工作区后再继续。 / Codex did not confirm the additional input. Check the workspace before continuing.'
+// DSH backs off for up to ten seconds. Bound the lifetime of an unattended
+// CLI if the host declines to retry or never requests the next stream.
+const IDLE_RETRY_WAIT_MS = 30_000
 
 const retry = message => message.role === 'user' && message.source?.kind === 'retry' && message.content.length === 0
 
@@ -166,6 +169,11 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
   function dispose(entry) {
     if (!entry || !live.delete(entry)) return
     clearTimeout(entry.timer)
+    if (entry.idle) {
+      entry.idle.release()
+      entry.idle.event.outcome = 'cancelled'
+      entry.idle = undefined
+    }
     if (entry.id && sessions.get(entry.id) === entry) sessions.delete(entry.id)
     if (entry.id && entry.pendingUser && (entry.turn?.ranTool || entry.hadReceipt || entry.steered)) interrupted.set(entry.id, entry.pendingUser)
     entry.controller.abort()
@@ -212,6 +220,21 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     // to the exact receipt, even if DSH has since admitted more user input.
     const boundary = request.messages.findLastIndex(m => m.role === 'tool' || m.role === 'assistant')
     const receipt = request.messages[boundary]
+    // Only the DSH reader timed out. A single retry may drain the original
+    // producer, including events it queued during backoff. Never repost input.
+    const idle = entry?.idle
+    if (idle) {
+      idle.release()
+      entry.idle = undefined
+      if (!entry.turn || entry.cli.ended || !streamRetries || !policy.receipt || !request.codexTool
+        || entry.identity !== identity || entry.contextWindow !== model.contextWindow || entry.revision !== revision?.()
+        || !matchesReceipt(result, idle.ticket) || result.id !== idle.receipt || result.isError !== false
+        || user !== idle.user || checkpointKey(history) !== idle.checkpoints) {
+        idle.event.outcome = 'failed'
+        dispose(entry)
+        throw new Error(EXPIRED)
+      }
+    }
     const saved = entry?.undelivered
     if (saved) {
       entry.undelivered = undefined
@@ -266,15 +289,15 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     }
     // A rejected steering pause keeps the live turn. Reuse the receipt only
     // for this step's input boundary, never issue another tool call for it.
-    const ticket = entry?.ticket ?? saved?.ticket
-    const additions = continuation ? additionalInput(entry, request.messages, history, boundary, ticket) : undefined
+    const ticket = entry?.ticket ?? saved?.ticket ?? idle?.ticket
+    const additions = idle ? [] : continuation ? additionalInput(entry, request.messages, history, boundary, ticket) : undefined
     const blocks = additions ? additions.flatMap(m => m.blocks) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {
       if (live.size >= 8) {
-        const idle = [...live].find(item => !item.busy && !item.turn)
-        if (!idle) throw new Error('All Codex CLI sessions are in use.')
-        dispose(idle)
+        const unused = [...live].find(item => !item.busy && !item.turn)
+        if (!unused) throw new Error('All Codex CLI sessions are in use.')
+        dispose(unused)
       }
       entry = {
         id, identity, controller: new AbortController(), session: request.sessionId, model: model.id, contextWindow: model.contextWindow,
@@ -288,12 +311,43 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     entry.busy = true
     const signal = entry.controller.signal
     const cancel = () => dispose(entry)
+    const stopStep = () => {
+      const reason = options.signal.reason
+      const delivery = request.codexDelivery
+      const turn = entry.turn
+      if (reason?.code !== 'LLM_STREAM_IDLE_TIMEOUT' || !delivery || delivery.callerSignal?.aborted
+        || !turn || !(turn.ranTool || entry.hadReceipt)) return cancel()
+
+      const safe = !idle && streamRetries && entry.streamRetries && !entry.cli.ended && entry.receiptSucceeded
+        && !turn.pendingAction && !turn.awaitingDecision && !entry.steering && !entry.late
+        && (!entry.steered || entry.cli.steeringConfirmed)
+        && ticket && result?.id && matchesReceipt(result, ticket) && result.isError === false
+      const partial = safe ? output.pause() : undefined
+      const event = record(entry, {}, !!partial, {
+        kind: 'idle-timeout', timeoutMs: reason.timeoutMs, activity: turn.lastActivity, nativeIdleMs: turn.nativeIdleMs,
+        pendingAction: turn.pendingAction, awaitingDecision: turn.awaitingDecision,
+        outcome: partial ? 'pending' : 'failed',
+      })
+      if (!partial) {
+        delivery.terminalIdle = true
+        return cancel()
+      }
+      const caller = delivery.callerSignal
+      entry.idle = {
+        ticket, receipt: result.id, user, checkpoints: checkpointKey(history), partial, event,
+        release: () => caller?.removeEventListener('abort', cancel),
+      }
+      caller?.addEventListener('abort', cancel, { once: true })
+      entry.timer = setTimeout(cancel, IDLE_RETRY_WAIT_MS)
+      entry.timer.unref()
+      turn.detachReader()
+    }
     function saveOnOverflow(outcome) {
       if (!request.codexDelivery || !ticket || !receipt?.id || receipt.toolCallId !== ticket) return
       const step = { ticket, receipt: receipt.id, user, checkpoints: checkpointKey(history), ...outcome }
       request.codexDelivery.onOverflow = () => { entry.undelivered = step }
     }
-    options.signal?.addEventListener('abort', cancel, { once: true })
+    options.signal?.addEventListener('abort', stopStep, { once: true })
     try {
       options.signal?.throwIfAborted()
       // Capture the effective native turn, including the title override. A
@@ -320,6 +374,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         opened++
       } else if (!continuation) continued++
       output.start()
+      if (idle) {
+        output.usage(idle.partial.usage)
+        output.delta('text', idle.partial.text)
+      }
       const start = (input, lateCount) => startCodexTurn({
         cli: entry.cli, blocks: input, access: policy, signal, apiKey, lateCount,
         mayContinue: id && entry.streamRetries > 0 && (() => {
@@ -352,9 +410,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       }
       let delivered
       for (;;) {
-        delivered = await entry.turn.deliver(output)
+        delivered = await entry.turn.deliver(output, options.signal)
         if (delivered.ticket) {
           entry.ticket = delivered.ticket.id
+          entry.receiptSucceeded = delivered.succeeded
           entry.hadReceipt = true
           output.call(delivered.ticket)
           return
@@ -392,6 +451,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       entry.hadReceipt = false
       entry.pendingUser = entry.ticket = entry.turn = undefined
     } catch (error) {
+      if (entry.idle) throw error
+      if (idle) idle.event.outcome = options.signal?.aborted && !request.codexDelivery.terminalIdle ? 'cancelled' : 'failed'
       const ran = entry.turn?.ranTool || entry.hadReceipt
       const unknown = entry.steering || entry.late || error?.codexSteerUnknown
       // Only an explicit follow-up can use these native results. Preserve them
@@ -422,7 +483,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       }
       throw error
     } finally {
-      options.signal?.removeEventListener('abort', cancel)
+      options.signal?.removeEventListener('abort', stopStep)
+      if (idle?.event.outcome === 'pending') idle.event.outcome = 'recovered'
       entry.busy = false
       // An outstanding receipt is active work, even while a slow host
       // compaction runs. endTurn/closeSession still cancel unfinished work.

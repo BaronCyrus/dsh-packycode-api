@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.9
+
+- Fixed Codex CLI recovery after a stream idle timeout following a successful tool call ([#11](https://github.com/BaronCyrus/dsh-packycode-api/issues/11)). With retries enabled, DSH has up to 30 seconds to reconnect once to the same live turn. The plugin checks the receipt, input, checkpoint and session settings before resuming output. It never resubmits the task for this recovery.
+- Report genuine Codex reasoning activity, tool output and native retries as brief progress notices without exposing private reasoning or raw output. Repeated token counts and unrelated notifications do not reset the idle timer.
+- Stop automatic recovery if another timeout occurs or tool activity is unsettled. Session diagnostics show the timeout duration and recovery outcome. Run `node scripts/codex-steer-check.mjs gpt-6.3-astra --fault=idle --with-compaction` to verify ten writes and steering messages with the official CLI and a local Responses server.
+
 ## 1.8.8
 
 - Fixed two cases where a Codex CLI step expired after DSH compacted a long conversation for context overflow ([#10](https://github.com/BaronCyrus/dsh-packycode-api/issues/10)). If the native turn finished without extra text after a tool, DSH can now display the completion notice once. If Codex was waiting for additional input, the same turn continues with only the newly admitted messages.

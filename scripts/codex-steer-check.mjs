@@ -2,7 +2,8 @@
 /** Real Codex app-server + DSH adapter against a local scripted Responses server.
  * No stored key, host profile or external model calls. Run after building.
  * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction] [--window=400k] [--low]
- * Use --fault=<case> from the table below to fail after command five.
+ * Use --fault=idle to hold the final reply past the 30s host watchdog.
+ * The remaining --fault=<case> options fail after command five.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -33,6 +34,7 @@ const fault = process.argv.find(arg => arg.startsWith('--fault='))?.slice(8)
 // 0.178 can retry a 503 four times before emitting its first stream notice.
 const httpAttempts = 1 + 4
 const faults = {
+  idle: { write: true },
   '503': { failures: 1 }, '503-write': { failures: 1, write: true },
   disconnect: { retries: 1 },
   '403': { status: 403, retries: 1 }, '403-write': { status: 403, retries: 1, write: true },
@@ -47,6 +49,8 @@ assert.ok(!fault || Object.hasOwn(faults, fault))
 const { retries = 0, terminal = false, write = false, status = 503,
   failures = retries + Number(terminal), maxRetries } = faults[fault] ?? {}
 const extra = fault ? 0 : 1
+const idleReply = fault === 'idle' ? Promise.withResolvers() : undefined
+let idleTimeouts = 0
 const count = 10
 // The response chain crosses the 1M window in aggregate. Every individual
 // request, including its cached prefix, fits comfortably in that window.
@@ -127,6 +131,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const emit = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
     emit('response.created', { response: { id: 'r' + index, status: 'in_progress', output: [] } })
+    if (idleReply && index === count + 1) await idleReply.promise
     emit('response.output_item.added', { output_index: 0, item: { ...item, status: 'in_progress', ...(isCall ? { arguments: '' } : { content: [] }) } })
     emit(isCall ? 'response.function_call_arguments.delta' : 'response.output_text.delta',
       { item_id: item.id, output_index: 0, content_index: 0, delta: isCall ? item.arguments : item.content[0].text })
@@ -190,7 +195,7 @@ try {
   await ring.add(key, 'local')
   const keys = { active: () => ring.activeKey(), idOf: () => 'local', forRequest: () => key, groupsOf: () => ['codex'], onKeyFailure() {} }
   const adapter = createRouteAdapter({ ring, keys, codex, resolveWorkingDirectory: () => cwd,
-    getGptContextWindow: () => windowId, getRouteSettings: () => ({ maxRetries }) })
+    getGptContextWindow: () => windowId, getRouteSettings: () => ({ maxRetries, streamIdleTimeoutMs: idleReply ? 30_000 : undefined }) })
   const prepared = await adapter.prepareCall('packycode', model)
   assert.equal(prepared.model.context.contextWindow, windowTokens)
   const messages = []
@@ -201,14 +206,23 @@ try {
     for (let i = 0; i < count * 3 + 4; i++) {
       messages.push(...inbox.nextStep.splice(0))
       const builder = new BlockAssembler()
-      for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages,
-        tools: [tool], reasoningEffort: effort, signal })) {
-        builder.push(chunk)
-        if (steering && chunk.type === 'reasoning-delta' && chunk.text?.includes('sample.txt') && inserted < count) {
-          if (!inserted) inbox.nextTurn.push(user(queued))
-          inbox.nextStep.push(user(markers[inserted++]))
-          codex.wakeForSteering(sessionId)
+      try {
+        for await (const chunk of prepared.stream({ provider: 'packycode', model, sessionId, messages,
+          tools: [tool], reasoningEffort: effort, signal })) {
+          builder.push(chunk)
+          if (steering && chunk.type === 'reasoning-delta' && chunk.text?.includes('sample.txt') && inserted < count) {
+            if (!inserted) inbox.nextTurn.push(user(queued))
+            inbox.nextStep.push(user(markers[inserted++]))
+            codex.wakeForSteering(sessionId)
+          }
         }
+      } catch (error) {
+        if (!idleReply || error.code !== 'TIMEOUT' || idleTimeouts) throw error
+        assert.equal(receipts, count)
+        assert.equal(codex.hasPendingTurn(sessionId), true)
+        idleTimeouts++
+        idleReply.resolve()
+        continue
       }
       if (failure) throw failure
       if (terminal && builder.finish.kind === 'error') {
@@ -252,7 +266,12 @@ try {
   assert.deepEqual(confirmations.map(e => [e.submitted, e.confirmed, e.outcome]), [[expected, expected, 'confirmed']])
   assert.equal(injected, failures)
   assert.equal(continuations, 0)
-  const native = events.filter(e => e.retry)
+  assert.equal(idleTimeouts, Number(!!idleReply))
+  if (idleReply) {
+    assert.deepEqual(events.filter(e => e.kind === 'idle-timeout').map(e => e.outcome), ['recovered'])
+    assert.equal(starts, 1, 'the retry must not issue another turn/start')
+  }
+  const native = events.filter(e => e.retry && e.kind !== 'idle-timeout')
   assert.deepEqual(native.map(e => [e.retrySource, e.outcome, e.status, e.attempt, e.toolCount]),
     Array.from({ length: retries }, (_, i) => ['cli', terminal ? 'failed' : 'recovered', fault === 'disconnect' ? undefined : status, i + 1, 5]))
   if (write) {
@@ -290,7 +309,7 @@ try {
     assert.equal(data.results, restored ? 0 : completed)
     assert.deepEqual(data.notes, markers.map((_, n) => Number(n < completed)), 'Steering history at request ' + (index + 1))
   }
-  console.log(JSON.stringify({ model, effort, fault, injected, streamRetryNotices: native.length, continuations,
+  console.log(JSON.stringify({ model, effort, fault, injected, idleTimeouts, streamRetryNotices: native.length, continuations,
     version: (await manager.binary()).version, requests: requests + injected, questions, receipts, starts, steers,
     withCompaction, windowId, cliContextWindow: usage.cliContextWindow,
     lastRequestInputTokens: usage.lastRequestInputTokens, threadInputTokens: usage.threadInputTokens, verified: true }))
@@ -298,6 +317,7 @@ try {
   console.error(JSON.stringify({ requests, questions, receipts, starts, steers, inserted, seen }))
   throw error
 } finally {
+  idleReply?.resolve()
   await codex.close()
   bridge.close()
   manager.close()

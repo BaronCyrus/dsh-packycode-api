@@ -215,7 +215,7 @@ export async function openCodexSession(spec, launch = spawn) {
     } else if (method === 'error') {
       if (params.willRetry) {
         const facts = codexFailureFacts(params.error, apiKey)
-        if (turn.plan || spec.streamRetries === 0 || turn.mayContinue?.() === false
+        if (turn.plan || spec.streamRetries === 0 || turn.mayContinue?.('cli') === false
           || !allowNativeRetry(params.error, apiKey, facts, turn.progress)) {
           turn.finished = true
           void close(cliError(params.error, apiKey, spec.observeFailure, undefined, true))
@@ -223,6 +223,7 @@ export async function openCodexSession(spec, launch = spawn) {
         }
         turn.canRetry = false
         spec.observeRetry?.(facts, 'cli')
+        turn.onRetry?.()
       } else turn.failure = params.error
     } else turn.notify(method, params)
   }
@@ -265,6 +266,7 @@ export async function openCodexSession(spec, launch = spawn) {
     clearTimeout(timer)
     return {
       get ended() { return !!cleanup },
+      get steeringConfirmed() { return active?.progress.unconfirmed === false },
       close,
       /** False only when the turn has already closed. Never replay an unconfirmed submission. */
       async steer(blocks, count = 1) {
@@ -305,7 +307,7 @@ export async function openCodexSession(spec, launch = spawn) {
             if (active.admission) await active.admission
             if (!retry) break
             await delay(500, undefined, { signal: turn.signal })
-            if (cleanup || !turn.mayContinue()) {
+            if (cleanup || !turn.mayContinue('continuation')) {
               throw cliError(retry.error ?? retry.previous, apiKey, spec.observeFailure, retry.previous)
             }
             spec.observeRetry?.(codexFailureFacts(retry.error, apiKey, retry.previous), 'continuation')
