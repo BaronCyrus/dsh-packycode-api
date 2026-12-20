@@ -120,6 +120,8 @@ export const Config = z.object({
   streamIdleTimeoutMs: live(z.number().step(1).min(MIN_STREAM_IDLE_TIMEOUT_MS).max(MAX_STREAM_IDLE_TIMEOUT_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS)),
   /** Whether the chat composer displays PackyCode remaining balances; on by default. */
   showComposerBalance: live(z.boolean().default(DEFAULT_SHOW_COMPOSER_BALANCE)),
+  /** Fetch balances automatically in the two key management cards. */
+  autoReadSettingsBalance: live(z.boolean().default(true)),
   /** Whether PackyCode GPT Responses requests enable Fast mode (`service_tier: "priority"`); off by default. */
   gptFastMode: live(z.boolean().default(DEFAULT_GPT_FAST_MODE)),
   /** GPT conversation budget used by DSH's automatic pre-step compaction. */
@@ -168,6 +170,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     maxRetries: fieldValue(config?.maxRetries),
     streamIdleTimeoutMs: fieldValue(config?.streamIdleTimeoutMs),
     showComposerBalance: fieldValue(config?.showComposerBalance),
+    autoReadSettingsBalance: fieldValue(config?.autoReadSettingsBalance),
     gptFastMode: fieldValue(config?.gptFastMode),
     gptContextWindow: fieldValue(config?.gptContextWindow),
   })

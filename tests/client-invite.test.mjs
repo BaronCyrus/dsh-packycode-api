@@ -20,14 +20,19 @@ const STORED = { id: 'chat-a', label: 'Chat main', addedAt: 1, active: true, dis
  * status read), with `keys/add` storing one more key and `keys/remove-all`
  * emptying the ring (or failing in the host's words) the way the host does.
  */
-async function accountsFixture(t, { keys = [], statusFails = false, removeAllFails = false } = {}) {
-  let chat = { activeId: keys[0]?.id ?? null, writable: true, hosts: {}, defaults: {}, keys }
+async function accountsFixture(t, { keys = [], statusFails = false, removeAllFails = false, pendingStatus, balance, autoReadSettingsBalance = true } = {}) {
+  let chat = { activeId: keys[0]?.id ?? null, writable: true, hosts: {}, defaults: {}, keys,
+    composerBalance: { writable: true, showComposerBalance: false, autoReadSettingsBalance } }
   const answers = {
-    status: () => {
+    status: async () => {
+      if (pendingStatus) await pendingStatus
       if (statusFails) throw new Error('fixture: status unavailable')
       return chat
     },
-    balance: () => ({ activeId: chat.activeId, fetchedAt: 1, keys: [] }),
+    balance: balance ?? (() => ({ activeId: chat.activeId, fetchedAt: 1, keys: [] })),
+    'composer/update': payload => (chat.composerBalance = { ...chat.composerBalance, ...payload }),
+    'images/status': () => ({ keys: [{ id: 'image-key', label: 'Image key' }], models: [], autoReadSettingsBalance }),
+    'images/balance': () => ({ keys: [] }),
     groups: () => ({ keys: [], descriptions: {} }),
     'keys/add': payload => (chat = { ...chat, activeId: 'chat-new', keys: [...chat.keys, { id: 'chat-new', label: payload.label || 'Key 1', addedAt: 2, active: true, disabled: false }] }),
     'keys/remove-all': () => {
@@ -36,13 +41,15 @@ async function accountsFixture(t, { keys = [], statusFails = false, removeAllFai
     },
   }
   const endpoints = []
-  const rpc = { async call(channel, endpoint, payload) {
+  const balanceSignals = []
+  const rpc = { async call(channel, endpoint, payload, signal) {
     endpoints.push(endpoint)
+    if (endpoint === 'balance') balanceSignals.push(signal)
     assert.equal(channel, '/packycode-api')
     const answer = answers[endpoint]
     if (answer === undefined) return { ok: false, error: { code: 'packycode/request-failed', message: 'PackyCode fixture: not under test', details: {} } }
     try {
-      return { ok: true, value: structuredClone(answer(payload)) }
+      return { ok: true, value: structuredClone(await answer(payload)) }
     } catch (error) {
       const message = error.message.startsWith('PackyCode') ? error.message : 'PackyCode request failed'
       return { ok: false, error: { code: 'packycode/request-failed', message, details: {} } }
@@ -50,13 +57,15 @@ async function accountsFixture(t, { keys = [], statusFails = false, removeAllFai
   } }
   let client
   const slots = new Map()
+  const timers = new Set()
   const window = {
     __ModuleLoader__: { load(spec) { client = spec.factory(name => name === 'react' ? react : jsx) } },
-    setInterval: () => 0, clearInterval() {}, setTimeout: () => 0,
+    setInterval(fn, ms) { if (ms === 60_000) timers.add(fn); return fn },
+    clearInterval(fn) { timers.delete(fn) }, setTimeout: () => 0,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   }
   vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
-    window, Event: class { constructor(type) { this.type = type } },
+    window, AbortController, Event: class { constructor(type) { this.type = type } },
     document: { head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
   })
   client.apply({
@@ -73,6 +82,11 @@ async function accountsFixture(t, { keys = [], statusFails = false, removeAllFai
     && node.findAll(child => child.type === 'h3' && text(child) === zh.accountsTitle).length === 1)
   return {
     accounts,
+    balanceSignals, timers,
+    button: label => accounts().find(node => node.type === 'button' && text(node) === label),
+    toggles: () => accounts().findAll(node => node.type === 'button' && node.props.role === 'switch'),
+    images: () => root.root.find(node => node.type === 'section'
+      && node.findAll(child => child.type === 'h3' && text(child) === zh.imagesTitle).length === 1),
     endpoints,
     headings: () => root.root.findAll(node => node.type === 'h3').map(text),
     footer: () => root.root.findAllByType('section').at(-1),
@@ -130,6 +144,78 @@ test('a stored key hides the invite', async t => {
 test('an unreadable status shows no invite, since stored keys are unknown', async t => {
   const page = await accountsFixture(t, { statusFails: true })
   assert.equal(page.invites().length, 0)
+  assert.ok(!text(page.accounts()).includes(zh.empty))
+})
+
+test('Key controls and the password draft do not wait for balance reads, even after a mutation', async t => {
+  const status = Promise.withResolvers()
+  const first = Promise.withResolvers(), second = Promise.withResolvers()
+  const calls = []
+  const page = await accountsFixture(t, { keys: [STORED], pendingStatus: status.promise,
+    balance: ({ force }) => { calls.push(force); return force ? second.promise : first.promise } })
+  assert.ok(!text(page.accounts()).includes(zh.empty))
+  assert.equal(page.invites().length, 0)
+  status.resolve()
+  await settle()
+  assert.ok(text(page.accounts()).includes(STORED.label))
+  assert.ok(text(page.accounts()).includes(zh.balanceLoading))
+  for (const label of [zh.refresh, zh.keyRename, zh.keyRemove, zh.removeAll]) assert.equal(page.button(label).props.disabled, false)
+  assert.equal(page.toggles()[0].props.disabled, false)
+  await page.addKey('fixture')
+  assert.deepEqual(calls, [false, true])
+  assert.equal(page.balanceSignals[0].aborted, true)
+  assert.ok(text(page.accounts()).includes('Key 1'))
+  assert.equal(page.accounts().find(node => node.props.type === 'password').props.value, '')
+  assert.equal(page.button(zh.refresh).props.disabled, false)
+  second.resolve({ keys: [{ id: STORED.id, usage: { name: 'Latest balance' } }] })
+  await settle()
+  first.resolve({ keys: [{ id: STORED.id, usage: { name: 'Obsolete balance' } }] })
+  await settle()
+  assert.match(text(page.accounts()), /Latest balance/)
+  assert.doesNotMatch(text(page.accounts()), /Obsolete balance/)
+})
+
+test('a balance RPC failure leaves Key actions usable and an obsolete failure cannot replace a refresh', async t => {
+  const pending = Promise.withResolvers()
+  const page = await accountsFixture(t, { keys: [STORED], balance: ({ force }) => {
+    if (force) throw new Error('PackyCode balance unavailable')
+    return pending.promise
+  } })
+  await act(async () => page.button(zh.refresh).props.onClick())
+  await settle()
+  pending.reject(new Error('PackyCode obsolete error'))
+  await settle()
+  assert.match(text(page.accounts()), /PackyCode balance unavailable/)
+  assert.doesNotMatch(text(page.accounts()), /obsolete error/)
+  assert.equal(page.button(zh.keyRemove).props.disabled, false)
+  await page.removeAll()
+  assert.deepEqual(page.alerts(), [])
+  assert.ok(text(page.accounts()).includes(zh.empty))
+})
+
+test('manual balance mode skips automatic settings reads for both rings but preserves explicit refresh', async t => {
+  const page = await accountsFixture(t, { keys: [STORED], autoReadSettingsBalance: false })
+  await page.addKey('fixture')
+  const reads = () => page.endpoints.filter(name => ['balance', 'images/balance'].includes(name))
+  assert.deepEqual(reads(), [])
+  assert.equal(page.timers.size, 0)
+  await act(async () => page.button(zh.refresh).props.onClick())
+  await act(async () => page.images().find(node => node.type === 'button' && text(node) === zh.refresh).props.onClick())
+  await settle()
+  assert.deepEqual(reads(), ['balance', 'images/balance'])
+  const [composer, settings] = page.toggles()
+  assert.equal(composer.props['aria-checked'], false)
+  assert.equal(settings.props['aria-checked'], false)
+  await act(async () => settings.props.onClick())
+  await settle()
+  assert.equal(page.toggles()[0].props['aria-checked'], false)
+  assert.equal(page.toggles()[1].props['aria-checked'], true)
+  assert.deepEqual(reads().slice(2).sort(), ['balance', 'images/balance'])
+  assert.equal(page.timers.size, 1)
+  await act(async () => page.toggles()[1].props.onClick())
+  await settle()
+  assert.equal(page.timers.size, 0)
+  assert.equal(reads().length, 4)
 })
 
 test('adding the first key removes the invite at once', async t => {

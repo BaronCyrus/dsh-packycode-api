@@ -28,12 +28,13 @@ import {
   UNLIMITED_QUOTA_SENTINEL,
 } from './constants.js'
 import { statusHostOrder } from './hosts.js'
-import { ambientFetch, boundedFetch } from './request.js'
+import { ambientFetch, boundedFetch, mapLimited, waitForSharedRequest } from './request.js'
 import { redactSecrets } from './secret-redactor.js'
 
 export { statusHostOrder } from './hosts.js'
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const KEY_CONCURRENCY = 4
 
 function number(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -106,6 +107,7 @@ async function getJson(url, key, { fetchImpl, timeoutMs, signal }) {
 async function withFallback(hosts, path, key, options) {
   const tried = []
   for (const host of hosts) {
+    options.signal.throwIfAborted()
     try {
       return { payload: await getJson(`${host}${path}`, key, options), host }
     } catch (error) {
@@ -139,8 +141,11 @@ export function createBalanceReader({
   /** Last successful per-key usage, by key id. */
   const lastGood = new Map()
 
-  const loadKey = async (entry, hosts, signal) => {
-    const { payload } = await withFallback(statusHostOrder(hosts), '/api/usage/token/', entry.key, { fetchImpl, timeoutMs, signal })
+  const loadKey = async (entry, order, signal) => {
+    // Leave time for the remaining fallback hosts within the batch deadline.
+    const { payload } = await withFallback(order, '/api/usage/token/', entry.key, {
+      fetchImpl, timeoutMs: Math.max(1, Math.floor(timeoutMs / order.length)), signal,
+    })
     const usage = parseTokenUsage(payload)
     if (usage === undefined) throw new Error('the gateway returned an unrecognized usage payload')
     return usage
@@ -150,34 +155,47 @@ export function createBalanceReader({
     signal?.throwIfAborted()
     const hosts = getHosts()
     const keys = await listKeys()
+    signal?.throwIfAborted()
     const secrets = keys.map(entry => entry.key)
     const safe = value => redactSecrets(value, secrets)
-    // A removed key's last balance must not resurface under a later key.
-    for (const id of lastGood.keys()) {
-      if (!keys.some(entry => entry.id === id)) lastGood.delete(id)
-    }
-    const entries = []
-    for (const entry of keys) {
+    const order = statusHostOrder(hosts)
+    const deadline = new AbortController()
+    const batch = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+    const timer = setTimeout(() => deadline.abort(new Error('balance read timed out')), timeoutMs)
+    const read = async entry => {
       const base = { id: entry.id, label: safe(entry.label), disabled: entry.disabled === true }
       try {
-        const usage = await loadKey(entry, hosts, signal)
+        batch.throwIfAborted()
+        const usage = await waitForSharedRequest(loadKey(entry, order, batch), batch)
         if (usage.name !== undefined) usage.name = safe(usage.name)
         if (usage.resetPeriod !== undefined) usage.resetPeriod = safe(usage.resetPeriod)
-        lastGood.set(entry.id, { usage, fetchedAt: now() })
-        entries.push({ ...base, usage })
+        return { ...base, usage }
       } catch (error) {
         signal?.throwIfAborted()
         const message = safe(error instanceof Error ? error.message : String(error))
         const previous = lastGood.get(entry.id)
-        entries.push(previous === undefined
+        return previous === undefined
           ? { ...base, error: message }
-          : { ...base, usage: previous.usage, stale: { fetchedAt: previous.fetchedAt, error: message } })
+          : { ...base, usage: previous.usage, stale: { fetchedAt: previous.fetchedAt, error: message } }
       }
     }
-    return { keys: entries, hosts, fetchedAt: now() }
+    try {
+      const entries = await mapLimited(keys, KEY_CONCURRENCY, read)
+      signal?.throwIfAborted()
+      return { keys: entries, hosts, fetchedAt: now() }
+    } finally { clearTimeout(timer) }
   }
 
-  const cache = createCachedRead(load, { ttlMs, now })
+  const cache = createCachedRead(load, {
+    ttlMs, now,
+    onCommit({ keys, fetchedAt }) {
+      // Only an accepted snapshot may update the fallback, including removal.
+      lastGood.clear()
+      for (const { id, usage, stale } of keys) {
+        if (usage) lastGood.set(id, { usage, fetchedAt: stale?.fetchedAt ?? fetchedAt })
+      }
+    },
+  })
   return Object.freeze({
     read: options => cache.read(options),
     invalidate: () => cache.invalidate(),

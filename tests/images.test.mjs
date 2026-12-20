@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { assertV4RowAdmission } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 
 import { IMAGE_MODELS, isMiniMaxImageModel, validateImageOptions } from '../src/image-models.js'
 import { createPackyCodeImageClient, createPackyCodeImageTool, decodeImagePng, IMAGE_TOOL_NAME } from '../src/images.js'
@@ -240,14 +241,22 @@ test('DSH tool saves the original PNG, renders an attachment, and defers child o
   assert.equal((await stat(value.localPath)).mode & 0o777, 0o600)
   assert.deepEqual(tool.output.render({}, value).find(block => block.type === 'image').attachment, REF)
   assert.equal(deferred.length, 1)
+  const message = JSON.parse(JSON.stringify(deferred[0]))
+  assertV4RowAdmission({ type: 'user/message', data: message })
+  assertV4RowAdmission({ type: 'agent/inbox/spliced', data: { inserted: [message] } })
+  assert.deepEqual(message.source, { kind: 'plugin:packycode-api' })
+  assert.equal(message.role, 'user')
+  assert.deepEqual(message.content, tool.output.render({}, value))
+  assert.equal(JSON.stringify(message).includes(KEY), false)
   assert.equal(calls.length, 1)
   assert.equal(balanceInvalidated, 1)
   assert.equal(JSON.stringify(value).includes(KEY), false)
 })
 
 test('new-image tool calls with an empty reference array use generations', async t => {
-  const { tool, exec, calls } = await toolFixture(t)
-  const value = await tool.execute({ prompt: args.prompt, referenceImages: [] }, exec)
+  const { tool, exec, calls, deferred } = await toolFixture(t)
+  const value = await tool.execute({ prompt: args.prompt, referenceImages: [] }, { ...exec, parent: undefined })
+  assert.equal(deferred.length, 0, 'a top-level call must not insert another copy of its image')
   assert.equal(value.image.attachmentId, REF.attachmentId)
   assert.equal(calls.length, 1)
   assert.match(calls[0].url, /\/images\/generations$/u)

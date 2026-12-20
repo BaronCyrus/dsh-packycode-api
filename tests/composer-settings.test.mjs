@@ -25,12 +25,21 @@ test('showComposerBalance is volatile in Config, defaults to true, and rejects n
   }
 })
 
-test('readComposerSettings defaults to true and unwraps volatile getters', () => {
-  assert.deepEqual(readComposerSettings(undefined), { showComposerBalance: true })
-  assert.deepEqual(readComposerSettings({}), { showComposerBalance: true })
-  assert.deepEqual(readComposerSettings({ showComposerBalance: false }), { showComposerBalance: false })
-  assert.deepEqual(readComposerSettings({ showComposerBalance: { get: () => false } }), { showComposerBalance: false })
-  assert.deepEqual(readComposerSettings({ showComposerBalance: { get: () => true } }), { showComposerBalance: true })
+test('settings and composer balance reads default on and unwrap volatile getters independently', () => {
+  assert.equal(Config.dict.autoReadSettingsBalance.meta.volatile, true)
+  assert.equal(fieldValue(Config({}).autoReadSettingsBalance), true)
+  assert.equal(fieldValue(Config({ autoReadSettingsBalance: false }).autoReadSettingsBalance), false)
+  assert.throws(() => Config({ autoReadSettingsBalance: 'false' }))
+  const defaults = { showComposerBalance: true, autoReadSettingsBalance: true }
+  assert.deepEqual(readComposerSettings(undefined), defaults)
+  assert.deepEqual(readComposerSettings({}), defaults)
+  for (const name of Object.keys(defaults)) {
+    for (const value of [false, true]) {
+      const expected = { ...defaults, [name]: value }
+      assert.deepEqual(readComposerSettings({ [name]: value }), expected)
+      assert.deepEqual(readComposerSettings({ [name]: { get: () => value } }), expected)
+    }
+  }
 })
 
 test('createComposerSettingsController validates booleans, writability, and storage failures', async () => {
@@ -48,14 +57,14 @@ test('createComposerSettingsController validates booleans, writability, and stor
     },
   })
 
-  assert.deepEqual(controller.status(), { writable: true, showComposerBalance: true })
+  assert.deepEqual(controller.status(), { writable: true, showComposerBalance: true, autoReadSettingsBalance: true })
 
-  for (const bad of [{}, { showComposerBalance: 'false' }, { showComposerBalance: 1 }]) {
+  for (const bad of [{}, { showComposerBalance: 'false' }, { showComposerBalance: 1 }, { autoReadSettingsBalance: 0 }]) {
     await assert.rejects(() => controller.update(bad), /must be a boolean/u)
   }
 
   const off = await controller.update({ showComposerBalance: false })
-  assert.deepEqual(off, { writable: true, showComposerBalance: false })
+  assert.deepEqual(off, { writable: true, showComposerBalance: false, autoReadSettingsBalance: true })
   assert.deepEqual(writes, [{ showComposerBalance: false }])
 
   failWrite = true
@@ -107,6 +116,7 @@ test('DSH 0.2 volatile composer balance skips composer gateway reads when off wh
             update: async (_id, patch) => {
               state = Config({
                 showComposerBalance: patch.showComposerBalance ?? fieldValue(state.showComposerBalance),
+                autoReadSettingsBalance: patch.autoReadSettingsBalance ?? fieldValue(state.autoReadSettingsBalance),
               })
             },
           },
@@ -127,13 +137,14 @@ test('DSH 0.2 volatile composer balance skips composer gateway reads when off wh
 
   apply(ctx, {
     get showComposerBalance() { return state.showComposerBalance },
+    get autoReadSettingsBalance() { return state.autoReadSettingsBalance },
   })
 
   // On DSH 0.2 host overrides are non-volatile (writable: false), while composerBalance is volatile (writable: true).
   const initialStatus = await handler('status', {})
   assert.equal(initialStatus.ok, true)
   assert.equal(initialStatus.value.writable, false)
-  assert.deepEqual(initialStatus.value.composerBalance, { writable: true, showComposerBalance: true })
+  assert.deepEqual(initialStatus.value.composerBalance, { writable: true, showComposerBalance: true, autoReadSettingsBalance: true })
   assert.equal((await handler('images/status', {})).value.showComposerBalance, true)
 
   const initialComposer = await handler('balance', { model: 'deepseek-flash', composer: true })
@@ -145,13 +156,18 @@ test('DSH 0.2 volatile composer balance skips composer gateway reads when off wh
   // Turn composer balance off: composer balance RPC returns immediately without reading the gateway,
   // while Settings (`force: true`, no `composer: true`) still reads the balance.
   const toggledOff = await handler('composer/update', { showComposerBalance: false })
-  assert.deepEqual(toggledOff, { ok: true, value: { writable: true, showComposerBalance: false } })
+  assert.deepEqual(toggledOff, { ok: true, value: { writable: true, showComposerBalance: false, autoReadSettingsBalance: true } })
   assert.equal((await handler('images/status', {})).value.showComposerBalance, false)
 
   const hiddenComposer = await handler('balance', { model: 'deepseek-flash', composer: true, force: true })
   assert.deepEqual(hiddenComposer, { ok: true, value: { showComposerBalance: false } })
   assert.equal(gatewayReads, 1, 'no gateway request made for hidden composer balance')
 
+  const manual = await handler('composer/update', { autoReadSettingsBalance: false })
+  assert.deepEqual(manual.value, { writable: true, showComposerBalance: false, autoReadSettingsBalance: false })
+  assert.deepEqual((await handler('status', {})).value.composerBalance, manual.value)
+  assert.equal((await handler('images/status', {})).value.autoReadSettingsBalance, false)
+  assert.equal(gatewayReads, 1)
   const settingsRead = await handler('balance', { force: true })
   assert.equal(settingsRead.ok, true)
   assert.equal(settingsRead.value.keys[0].usage.availableUsd, 20)

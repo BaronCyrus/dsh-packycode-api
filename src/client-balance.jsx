@@ -2,6 +2,49 @@ import * as react from 'react'
 
 import { quotaSummary } from './totals.js'
 
+/** Balance reads never own the key editor's busy state. Ignore superseded
+ * replies even when the RPC transport cannot cancel an outstanding read. */
+export function useSettingsBalance(call, endpoint) {
+  const [balance, setBalance] = react.useState()
+  const [loading, setLoading] = react.useState(false)
+  const [error, setError] = react.useState()
+  const pending = react.useRef()
+  const actions = react.useMemo(() => {
+    const cancel = () => {
+      const previous = pending.current
+      pending.current = undefined
+      previous?.controller?.abort()
+    }
+    const clear = () => {
+      cancel()
+      setLoading(false)
+      setError(undefined)
+      setBalance(undefined)
+    }
+    const read = async (force = false) => {
+      cancel()
+      const request = { controller: typeof AbortController === 'function' ? new AbortController() : undefined }
+      pending.current = request
+      setLoading(true)
+      setError(undefined)
+      try {
+        const value = await call(endpoint, { force }, request.controller?.signal)
+        if (pending.current === request) setBalance(value)
+      } catch (failure) {
+        if (pending.current === request) setError(String(failure?.message ?? failure).slice(0, 200))
+      } finally {
+        if (pending.current === request) {
+          pending.current = undefined
+          setLoading(false)
+        }
+      }
+    }
+    return { read, clear, cancel }
+  }, [call, endpoint])
+  react.useEffect(() => actions.cancel, [actions])
+  return { balance, loading, error, read: actions.read, clear: actions.clear }
+}
+
 export const fill = (text, values) => text.replace(/\{(\w+)\}/gu, (match, name) => values[name] === undefined ? match : String(values[name]))
 
 export function formatUsd(value) {
@@ -27,6 +70,7 @@ function quotaLabels(quota, t) {
 
 /** The same quota presentation for conversation and image credential records. */
 export function KeyBalance({ row, t }) {
+  if (!row) return null
   const usage = row?.usage
   const quota = quotaSummary(usage)
   const labels = quotaLabels(quota, t)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setImmediate as tick } from 'node:timers/promises'
 
 import {
   createBalanceReader,
@@ -72,6 +73,101 @@ function routedFetch(routes) {
 
 const KEYS = [{ id: 'a', label: 'primary', key: 'sk-aaaaaaaaaaaaaaaa', disabled: false }]
 const HOSTS = { apiHost: 'https://cf.api.fan', statusHost: 'https://www.packyapi.ai' }
+const manyKeys = Array.from({ length: 9 }, (_, i) => ({ id: String(i), label: 'key ' + i, key: 'fixture-' + i }))
+
+test('balance reads keep input order and limit simultaneous keys to four', async () => {
+  const pending = manyKeys.map(() => Promise.withResolvers())
+  let active = 0, peak = 0
+  const reader = createBalanceReader({
+    listKeys: async () => manyKeys, getHosts: () => HOSTS,
+    fetchImpl: async (url, init) => {
+      const n = manyKeys.findIndex(entry => init.headers.Authorization === 'Bearer ' + entry.key)
+      peak = Math.max(peak, ++active)
+      await pending[n].promise
+      active--
+      return jsonResponse({ total_available: (n + 1) * 500_000 })
+    },
+  })
+  const read = reader.read()
+  await tick()
+  assert.equal(active, 4)
+  pending[3].resolve()
+  await tick()
+  assert.equal(active, 4)
+  for (const item of pending.reverse()) item.resolve()
+  const result = await read
+  assert.equal(peak, 4)
+  assert.deepEqual(result.keys.map(row => [row.id, row.usage.availableUsd]), manyKeys.map((entry, i) => [entry.id, i + 1]))
+})
+
+test('one balance deadline covers all keys and hosts and preserves both successes and stale rows', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let online = true, started = 0, aborted = 0
+  const reader = createBalanceReader({
+    listKeys: async () => manyKeys, getHosts: () => HOSTS,
+    fetchImpl: async (_, { headers, signal }) => {
+      if (online) return jsonResponse(TOKEN_USAGE)
+      started++
+      if (headers.Authorization === 'Bearer ' + manyKeys[0].key) return jsonResponse({ total_available: 500_000 })
+      return new Promise((_, reject) => signal.addEventListener('abort', () => { aborted++; reject(signal.reason) }, { once: true }))
+    },
+  })
+  await reader.read()
+  online = false
+  const reading = reader.read({ force: true })
+  await tick()
+  t.mock.timers.tick(20_000)
+  await tick()
+  assert.equal(aborted, 4)
+  const result = await reading
+  assert.equal(started, 5, 'no more queries start after the batch expires')
+  assert.equal(result.keys[0].usage.availableUsd, 1)
+  assert.equal(result.keys.length, manyKeys.length)
+  for (const row of result.keys.slice(1)) {
+    assert.match(row.stale.error, /timed out/)
+    assert.equal(row.usage.availableUsd, 499.252884)
+  }
+})
+
+test('cancelling a forced balance read stops every worker without trying more hosts', async () => {
+  const cancel = new AbortController()
+  let requests = 0
+  const reader = createBalanceReader({
+    listKeys: async () => manyKeys, getHosts: () => HOSTS,
+    fetchImpl: (_, { signal }) => {
+      requests++
+      signal.throwIfAborted()
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    },
+  })
+  const read = reader.read({ force: true, signal: cancel.signal })
+  await tick()
+  cancel.abort()
+  await assert.rejects(read, { name: 'AbortError' })
+  assert.equal(requests, 4)
+})
+
+test('late balance reads cannot overwrite a fresh cache or its last successful values', async () => {
+  const slow = Promise.withResolvers()
+  let calls = 0
+  const reader = createBalanceReader({
+    listKeys: async () => KEYS, getHosts: () => HOSTS,
+    fetchImpl: async () => {
+      if (++calls === 1) return slow.promise
+      if (calls === 2) return jsonResponse({ total_available: 500_000 })
+      throw new Error('offline')
+    },
+  })
+  const old = reader.read()
+  await tick()
+  await reader.read({ force: true })
+  slow.resolve(jsonResponse(TOKEN_USAGE))
+  await old
+  assert.equal((await reader.read()).keys[0].usage.availableUsd, 1)
+  const stale = (await reader.read({ force: true })).keys[0]
+  assert.equal(stale.usage.availableUsd, 1)
+  assert.match(stale.stale.error, /offline/)
+})
 
 test('a balance read requests only per-key usage, never the billing family', async () => {
   // PackyCode answers `/v1/dashboard/billing/*` per key too (its grant, its

@@ -1,7 +1,7 @@
 import * as react from 'react'
 
 import { IMAGE_CHAT_KIND, imageConversationNode } from './image-conversation.js'
-import { fill, KeyBalance } from './client-balance.jsx'
+import { fill, KeyBalance, useSettingsBalance } from './client-balance.jsx'
 import { ImageShortcutBalance } from './client-image-balance.jsx'
 import { readOriginalImage } from './client-image-download.js'
 import { createImageViewer, PackyCodeImageViewer } from './client-image-viewer.jsx'
@@ -27,15 +27,13 @@ function ImageKeyGroups({ group, descriptions, loading, t }) {
 }
 
 /** Only projections come back from the host; the password draft is cleared on success. */
-export function PackyCodeImagesCard({ call, t }) {
+export function PackyCodeImagesCard({ call, t, autoReadBalances }) {
   const [state, setState] = react.useState()
   const [draft, setDraft] = react.useState({ key: '', label: '' })
   const [busy, setBusy] = react.useState(false)
   const [error, setError] = react.useState()
-  const [balance, setBalance] = react.useState()
-  const [balanceError, setBalanceError] = react.useState()
-  const [balanceLoading, setBalanceLoading] = react.useState(true)
-  const balanceGeneration = react.useRef(0)
+  const { balance, loading: balanceLoading, error: balanceError, read: readBalance, clear: clearBalance } = useSettingsBalance(call, 'images/balance')
+  const autoRead = autoReadBalances ?? (state?.autoReadSettingsBalance !== false)
   const [groups, setGroups] = react.useState()
   const [groupsLoading, setGroupsLoading] = react.useState(true)
   const groupsGeneration = react.useRef(0)
@@ -54,29 +52,23 @@ export function PackyCodeImagesCard({ call, t }) {
       if (mounted.current && groupsGeneration.current === generation) setGroupsLoading(false)
     }
   }
-  const readBalance = async (force = false) => {
-    if (!mounted.current) return
-    const generation = ++balanceGeneration.current
-    setBalanceLoading(true)
-    setBalanceError(undefined)
-    try {
-      const value = await call('images/balance', { force })
-      if (mounted.current && balanceGeneration.current === generation) setBalance(value)
-    } catch (failure) {
-      if (mounted.current && balanceGeneration.current === generation) setBalanceError(String(failure?.message ?? t('imagesBalanceFailed')).slice(0, 200))
-    } finally {
-      if (mounted.current && balanceGeneration.current === generation) setBalanceLoading(false)
-    }
-  }
   react.useEffect(() => {
     mounted.current = true
     call('images/status').then(value => { if (mounted.current) setState(value) })
       .catch(() => { if (mounted.current) setError(t('imagesLoadFailed')) })
-    void readBalance()
     void readGroups()
-    const timer = window.setInterval(() => { void readBalance() }, 60_000)
-    return () => { mounted.current = false; balanceGeneration.current += 1; groupsGeneration.current += 1; window.clearInterval(timer) }
+    return () => { mounted.current = false; groupsGeneration.current += 1 }
   }, [call, t])
+  const ready = state !== undefined
+  react.useEffect(() => {
+    if (!ready || !autoRead) {
+      clearBalance()
+      return
+    }
+    void readBalance()
+    const timer = window.setInterval(() => { void readBalance() }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [call, ready, autoRead])
   const mutate = async (endpoint, payload = {}) => {
     setBusy(true)
     setError(undefined)
@@ -84,8 +76,8 @@ export function PackyCodeImagesCard({ call, t }) {
       const value = await call(endpoint, payload)
       if (mounted.current) setState(value)
       if (mounted.current && endpoint.startsWith('images/keys/')) {
-        setBalance(undefined)
-        void readBalance(true)
+        clearBalance()
+        if (autoRead && value.autoReadSettingsBalance !== false && value.keys?.length) void readBalance(true)
         void readGroups(endpoint === 'images/keys/add' || endpoint === 'images/keys/remove')
       }
       window.dispatchEvent(new Event('packycode-images-updated'))
@@ -110,10 +102,9 @@ export function PackyCodeImagesCard({ call, t }) {
   // Pricing names the groups that list an engine, when it lists the engine at all:
   // read from a mainland address it leaves out the GPT Image and Claude models.
   const required = groups?.requirements?.[state?.imageModel] ?? []
-  const rows = (state?.keys ?? []).map(entry => balance?.keys?.find(row => row.id === entry.id) ?? { id: entry.id })
   return <section className="pkc-card">
     <header className="pkc-head"><h3 className="pkc-title">{t('imagesTitle')}</h3><span className="pkc-actions">
-      <button className="pkc-btn" type="button" disabled={busy || balanceLoading} onClick={() => { void readBalance(true); void readGroups(true) }}>{balanceLoading ? t('refreshing') : t('refresh')}</button>
+      <button className="pkc-btn" type="button" disabled={busy || !ready} onClick={() => { void readBalance(true); void readGroups(true) }}>{t('refresh')}</button>
     </span></header>
     <p className="pkc-note">{t('imagesIntro')}</p>
     {state !== undefined && <>
@@ -142,7 +133,7 @@ export function PackyCodeImagesCard({ call, t }) {
         </select>
       </label>
       <p className="pkc-note">{t('imagesQualityHint')}</p>
-      {(state.keys ?? []).length > 0 && <p className="pkc-note">{balanceLoading ? t('imagesBalanceLoading') : t('imagesBalanceHint')}</p>}
+      {(state.keys ?? []).length > 0 && <p className="pkc-note">{t(balanceLoading ? 'imagesBalanceLoading' : autoRead ? 'imagesBalanceHint' : 'balanceManual')}</p>}
       <div className="pkc-list">
         {(state.keys ?? []).map(entry => <div className="pkc-row" key={entry.id}>
           <div className="pkc-row-top"><span className="pkc-row-name">
@@ -154,7 +145,7 @@ export function PackyCodeImagesCard({ call, t }) {
             <button className="pkc-btn" data-variant="danger" type="button" disabled={busy} onClick={() => { void mutate('images/keys/remove', { id: entry.id }) }}>{t('keyRemove')}</button>
           </span>}</div>
           <ImageKeyGroups group={groups?.keys?.find(group => group.id === entry.id)} descriptions={groups?.descriptions} loading={groupsLoading} t={t} />
-          <KeyBalance row={rows.find(row => row.id === entry.id)} t={t} />
+          <KeyBalance row={balance?.keys?.find(row => row.id === entry.id)} t={t} />
         </div>)}
       </div>
       {(state.keys ?? []).length === 0 && <p className="pkc-note">{t('imagesNoKey')}</p>}

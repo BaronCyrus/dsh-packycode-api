@@ -19,7 +19,7 @@ import { STYLE } from './client-style.js'
 import { GPT_MODEL_IDS, isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { GPT_CONTEXT_WINDOWS } from './gpt-settings.js'
 import { installImagePresentation, PackyCodeImagesCard, PackyCodeImageShortcut } from './client-images.jsx'
-import { fill, KeyBalance, QuotaHover } from './client-balance.jsx'
+import { fill, KeyBalance, QuotaHover, useSettingsBalance } from './client-balance.jsx'
 import { KeyRenameForm, useKeyRename } from './client-key-rename.jsx'
 import { DiagnosticsCard } from './client-diagnostics.jsx'
 import { installGeminiTerminalReview } from './client-gemini-terminal.jsx'
@@ -326,75 +326,67 @@ function RegisterInvite({ t }) {
   )
 }
 
-function AccountsCard({ call, t }) {
+function AccountsCard({ call, t, onAutoReadChange }) {
   const [status, setStatus] = react.useState()
-  const [balance, setBalance] = react.useState()
+  const { balance, loading: balanceLoading, error: balanceError, read: readBalance, clear: clearBalance } = useSettingsBalance(call, 'balance')
   const [groups, setGroups] = react.useState()
-  const [groupsLoading, setGroupsLoading] = react.useState(true)
-  const [busy, setBusy] = react.useState(false)
+  const [groupsLoading, setGroupsLoading] = react.useState(false)
+  const [busy, setBusy] = react.useState(true)
   const [error, setError] = react.useState()
   const [draft, setDraft] = react.useState({ key: '', label: '' })
   const generation = react.useRef(0)
 
-  const readGroups = react.useCallback((force = false) => {
-    setGroupsLoading(true)
-    return call('groups', { force })
-      .then(setGroups)
-      .catch(() => undefined)
-      .finally(() => setGroupsLoading(false))
-  }, [call])
-
-  const load = react.useCallback((force = false) => {
+  // Reads and mutations return the authoritative key list. Never await the
+  // gateway to display it or to let a completed edit release its controls.
+  const requestStatus = react.useCallback(async (endpoint, payload, manual = false) => {
     const current = ++generation.current
+    const saving = endpoint !== 'status'
     setBusy(true)
     setError(undefined)
-    void readGroups(force)
-    return Promise.all([call('status'), call('balance', { force })])
-      .then(([nextStatus, nextBalance]) => {
-        if (generation.current !== current) return
-        setStatus(nextStatus)
-        setBalance(nextBalance)
-      })
-      .catch(failure => {
-        if (generation.current === current) setError({ kind: 'read', message: clearMessage(failure) })
-      })
-      .finally(() => {
-        if (generation.current === current) setBusy(false)
-      })
-  }, [call, readGroups])
+    setGroupsLoading(false)
+    try {
+      const next = await call(endpoint, payload)
+      if (generation.current !== current) return false
+      setStatus(next)
+      const autoRead = next.composerBalance?.autoReadSettingsBalance !== false
+      onAutoReadChange(next.composerBalance?.autoReadSettingsBalance)
+      if (next.keys?.length) {
+        setGroupsLoading(true)
+        void call('groups', { force: manual })
+          .then(value => { if (generation.current === current) setGroups(value) })
+          .catch(() => undefined)
+          .finally(() => { if (generation.current === current) setGroupsLoading(false) })
+        if (manual || autoRead) void readBalance(manual || saving)
+        else clearBalance()
+      } else {
+        setGroups(undefined)
+        clearBalance()
+      }
+      return true
+    } catch (failure) {
+      if (generation.current === current) setError({ kind: saving ? 'save' : 'read', message: clearMessage(failure) })
+      return false
+    } finally {
+      if (generation.current === current) setBusy(false)
+    }
+  }, [call, readBalance, clearBalance, onAutoReadChange])
 
   react.useEffect(() => {
-    load(false)
+    void requestStatus('status')
     return () => {
       generation.current += 1
     }
-  }, [load])
-
-  /** A refused change says so; a balance read after a stored change is a read. */
-  const mutate = (endpoint, payload) => {
-    setBusy(true)
-    setError(undefined)
-    return call(endpoint, payload)
-      .then(
-        nextStatus => {
-          setStatus(nextStatus)
-          void readGroups(false)
-          return call('balance', { force: true })
-            .then(setBalance, failure => setError({ kind: 'read', message: clearMessage(failure) }))
-        },
-        failure => setError({ kind: 'save', message: clearMessage(failure) }),
-      )
-      .finally(() => setBusy(false))
-  }
+  }, [requestStatus])
 
   const addKey = event => {
     event.preventDefault()
-    if (draft.key.trim() === '') return
-    mutate('keys/add', { key: draft.key, label: draft.label }).then(() => setDraft({ key: '', label: '' }))
+    if (busy || draft.key.trim() === '') return
+    void requestStatus('keys/add', draft).then(saved => { if (saved) setDraft({ key: '', label: '' }) })
   }
 
-  const rename = useKeyRename(({ id, label }) => mutate('keys/rename', { id, label }))
+  const rename = useKeyRename(({ id, label }) => requestStatus('keys/rename', { id, label }))
   const composerBalanceLabelId = react.useId()
+  const settingsBalanceLabelId = react.useId()
   const composerBalance = status?.composerBalance
   const showComposerBalance = composerBalance === undefined ? true : composerBalance.showComposerBalance !== false
   const composerWritable = status === undefined
@@ -403,20 +395,28 @@ function AccountsCard({ call, t }) {
       ? status.writable === true
       : composerBalance.writable === true
 
-  const toggleComposerBalance = next => {
+  const updateBalanceSettings = patch => {
     if (busy || !composerWritable) return
+    const current = generation.current
     setBusy(true)
     setError(undefined)
-    return call('composer/update', { showComposerBalance: next })
+    return call('composer/update', patch)
       .then(
         value => {
+          if (generation.current !== current) return
           setStatus(current => (current === undefined ? current : { ...current, composerBalance: value }))
-          window.dispatchEvent(new Event('packycode-composer-updated'))
-          window.dispatchEvent(new Event('packycode-images-updated'))
+          if (patch.autoReadSettingsBalance !== undefined) {
+            onAutoReadChange(value.autoReadSettingsBalance)
+            if (!value.autoReadSettingsBalance) clearBalance()
+            else if (status.keys?.length) void readBalance()
+          } else {
+            window.dispatchEvent(new Event('packycode-composer-updated'))
+            window.dispatchEvent(new Event('packycode-images-updated'))
+          }
         },
-        failure => setError({ kind: 'save', message: clearMessage(failure) }),
+        failure => { if (generation.current === current) setError({ kind: 'save', message: clearMessage(failure) }) },
       )
-      .finally(() => setBusy(false))
+      .finally(() => { if (generation.current === current) setBusy(false) })
   }
 
   const keys = status?.keys ?? []
@@ -426,21 +426,26 @@ function AccountsCard({ call, t }) {
       title={t('accountsTitle')}
       aside={(
         <span className="pkc-actions">
-          <Button disabled={busy} onClick={() => load(true)}>{busy ? t('refreshing') : t('refresh')}</Button>
-          {keys.length > 0 && <Button variant="danger" disabled={busy} onClick={() => mutate('keys/remove-all', {})}>{t('removeAll')}</Button>}
+          <Button disabled={busy} onClick={() => requestStatus('status', {}, true)}>{busy ? t('refreshing') : t('refresh')}</Button>
+          {keys.length > 0 && <Button variant="danger" disabled={busy} onClick={() => requestStatus('keys/remove-all', {})}>{t('removeAll')}</Button>}
         </span>
       )}
     >
-      {keys.length === 0
+      {status === undefined
+        ? busy && <p className="pkc-note" role="status">{t('keysLoading')}</p>
+        : keys.length === 0
         ? (
           <>
             <p className="pkc-note">{t('empty')}</p>
-            {/* Only once the host has answered: an unread or failed status says nothing about stored keys. */}
-            {status !== undefined && <RegisterInvite t={t} />}
+            <RegisterInvite t={t} />
           </>
         )
         : (
           <>
+            {balanceLoading && <p className="pkc-note" role="status">{t('balanceLoading')}</p>}
+            {!balanceLoading && !balance && !balanceError && composerBalance?.autoReadSettingsBalance === false &&
+              <p className="pkc-note">{t('balanceManual')}</p>}
+            {balanceError && <p className="pkc-error" role="alert">{t('balanceFailed')} · {balanceError}</p>}
             <div className="pkc-list">
               {keys.map(entry => (
                 <KeyRow
@@ -452,7 +457,7 @@ function AccountsCard({ call, t }) {
                   groupsLoading={groupsLoading}
                   busy={busy}
                   rename={rename}
-                  onAction={mutate}
+                  onAction={requestStatus}
                   t={t}
                 />
               ))}
@@ -490,9 +495,18 @@ function AccountsCard({ call, t }) {
           checked={showComposerBalance}
           disabled={busy || !composerWritable}
           aria-labelledby={composerBalanceLabelId}
-          onChange={toggleComposerBalance}
+          onChange={showComposerBalance => updateBalanceSettings({ showComposerBalance })}
         />
       </div>
+      {typeof composerBalance?.autoReadSettingsBalance === 'boolean' && <div className="pkc-toggle-row">
+        <div className="pkc-toggle-copy">
+          <span className="pkc-label" id={settingsBalanceLabelId}>{t('settingsBalanceToggle')}</span>
+          <p className="pkc-note">{t('settingsBalanceHint')}</p>
+        </div>
+        <Toggle checked={composerBalance.autoReadSettingsBalance} disabled={busy || !composerWritable}
+          aria-labelledby={settingsBalanceLabelId}
+          onChange={autoReadSettingsBalance => updateBalanceSettings({ autoReadSettingsBalance })} />
+      </div>}
       {status !== undefined && status.writable !== true && <p className="pkc-note">{t('notWritable')}</p>}
       {error !== undefined && <p className="pkc-error" role="alert">{`${t(error.kind === 'save' ? 'saveError' : 'error')}: ${error.message}`}</p>}
       <details className="pkc-advanced">
@@ -504,7 +518,7 @@ function AccountsCard({ call, t }) {
             type="text"
             disabled={status?.writable !== true}
             defaultValue={status?.hosts?.apiHost ?? ''}
-            onBlur={event => mutate('hosts/update', { apiHost: event.target.value, statusHost: status?.hosts?.statusHost })}
+            onBlur={event => requestStatus('hosts/update', { apiHost: event.target.value, statusHost: status?.hosts?.statusHost })}
           />
         </label>
         <label className="pkc-field">
@@ -514,7 +528,7 @@ function AccountsCard({ call, t }) {
             type="text"
             disabled={status?.writable !== true}
             defaultValue={status?.hosts?.statusHost ?? ''}
-            onBlur={event => mutate('hosts/update', { statusHost: event.target.value, apiHost: status?.hosts?.apiHost })}
+            onBlur={event => requestStatus('hosts/update', { statusHost: event.target.value, apiHost: status?.hosts?.apiHost })}
           />
         </label>
       </details>
@@ -1423,11 +1437,12 @@ function VersionCard({ call, t }) {
 
 function PackyCodeSection({ rpc, t }) {
   const call = useCaller(rpc, CHANNEL)
+  const [autoReadBalances, setAutoReadBalances] = react.useState()
   return (
     <div className="pkc">
       <p className="pkc-intro">{t('intro')}</p>
-      <AccountsCard call={call} t={t} />
-      <PackyCodeImagesCard call={call} t={t} />
+      <AccountsCard call={call} t={t} onAutoReadChange={setAutoReadBalances} />
+      <PackyCodeImagesCard call={call} t={t} autoReadBalances={autoReadBalances} />
       <ClaudeCliCard call={call} t={t} />
       <CodexCliCard call={call} t={t} />
       <AntigravityCliCard rpc={rpc} t={t} />

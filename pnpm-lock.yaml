@@ -74,6 +74,9 @@ importers:
       '@deepseek-ai/dsh-scope':
         specifier: 0.2.1-rc.2
         version: 0.2.1-rc.2(@deepseek-ai/cordis@4.0.5)
+      '@deepseek-ai/dsh-session-format-v3-to-v4':
+        specifier: 0.2.1-rc.2
+        version: 0.2.1-rc.2(@deepseek-ai/cordis@4.0.5)
       '@deepseek-ai/dsh-session-reference':
         specifier: 0.2.1-rc.2
         version: 0.2.1-rc.2(ef158fa7bd2adfd7e17c06de9cc9b1a5)

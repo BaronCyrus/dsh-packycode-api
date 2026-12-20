@@ -15,19 +15,26 @@ const clone = value => structuredClone(value)
 
 /**
  * @param load - `(signal) => Promise<value>`; the value carries `fetchedAt`.
- * @param options - the TTL, an optional per-value TTL, and the clock.
+ * @param options - the TTL, an optional per-value TTL, the clock, and a hook for accepted results.
  * @returns `{ read({ force, signal }), snapshot(), peek(), invalidate() }`.
  */
-export function createCachedRead(load, { ttlMs, ttlFor, now = Date.now }) {
+export function createCachedRead(load, { ttlMs, ttlFor, now = Date.now, onCommit }) {
   let cached
   let inFlight
   let generation = 0
+  let started = 0, committed = 0
   const fresh = value => now() - value.fetchedAt < (ttlFor?.(value) ?? ttlMs)
 
   const start = signal => {
     const observed = generation
+    const index = ++started
     return load(signal).then(value => {
-      if (generation === observed) cached = value
+      // A slower background read must not replace a later manual refresh.
+      if (generation === observed && index > committed) {
+        committed = index
+        cached = value
+        onCommit?.(value)
+      }
       return value
     })
   }

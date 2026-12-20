@@ -8,7 +8,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 
 import { IMAGE_MODELS, IMAGE_MODEL_IDS, IMAGE_QUALITIES, isMiniMaxImageModel, MINIMAX_AUTO_AREA, validateImageOptions } from './image-models.js'
 import { normalizeHost } from './hosts.js'
-import { DEFAULT_API_HOST } from './constants.js'
+import { DEFAULT_API_HOST, PLUGIN_ID } from './constants.js'
 import { ambientFetch, waitForSharedRequest } from './request.js'
 
 export const IMAGE_TOOL_NAME = 'packycode_image_generate'
@@ -337,7 +337,9 @@ export function createPackyCodeImageTool({ client, attachments, getPreference, g
         const ref = await attachments.saveImage({ data: result.data, mediaType: 'image/png', name: 'packycode-generated.png' })
         const { data: _data, ...metadata } = result
         const value = { ...metadata, image: attachmentProjection(ref), localPath }
-        if (exec.parent !== undefined) exec.deferContext(createUserMessage({ content: renderImage(value), source: { kind: 'plugin', plugin: 'packycode-api' } }))
+        if (exec.parent !== undefined) {
+          exec.deferContext(createUserMessage({ content: renderImage(value), source: { kind: `plugin:${PLUGIN_ID}` } }))
+        }
         return value
       } catch {
         if (saved) await rm(localPath, { force: true }).catch(() => undefined)

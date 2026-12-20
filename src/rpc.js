@@ -187,7 +187,9 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
       ...(payload?.streamIdleTimeoutMs === undefined ? {} : { streamIdleTimeoutMs: payload.streamIdleTimeoutMs }),
     }),
     'composer/status': () => composer().status(),
-    'composer/update': payload => composer().update({ showComposerBalance: payload?.showComposerBalance }),
+    'composer/update': payload => composer().update({
+      showComposerBalance: payload?.showComposerBalance, autoReadSettingsBalance: payload?.autoReadSettingsBalance,
+    }),
     'gpt/status': () => gpt().status(),
     'gpt/update': payload => gpt().update({
       gptFastMode: payload?.gptFastMode,

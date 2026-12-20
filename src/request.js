@@ -18,6 +18,20 @@ export function ambientFetch(input, init) {
   return globalThis.fetch(input, { ...init, headers })
 }
 
+/** Run a bounded set of workers while preserving credential order. */
+export async function mapLimited(items, limit, task) {
+  const results = new Array(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await task(items[index], index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return results
+}
+
 /** One caller's cancellation must not abort a request other callers share. */
 export function waitForSharedRequest(promise, signal) {
   if (signal === undefined) return promise

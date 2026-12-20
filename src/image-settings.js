@@ -1,5 +1,6 @@
 import { DEFAULT_IMAGE_MODEL, IMAGE_MODELS, IMAGE_MODEL_IDS, RETIRED_IMAGE_MODELS, validateImageOptions } from './image-models.js'
 import { fieldValue } from './preferences.js'
+import { readComposerSettings } from './composer-settings.js'
 
 export function readImagePreference(value = {}) {
   const saved = fieldValue(value.imageModel)
@@ -30,7 +31,7 @@ export function createImageController({ ring, balance, groups, readPreference, w
   }
   const status = async () => ({
     ...preference(),
-    showComposerBalance: fieldValue(readPreference()?.showComposerBalance) !== false,
+    ...readComposerSettings(readPreference()),
     ...(await ring.list()),
     writable: isWritable() === true,
     available: mounted !== undefined,

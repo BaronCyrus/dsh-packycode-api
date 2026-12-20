@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.11
+
+- Show stored keys as soon as DSH returns their status. A slow or failed balance read no longer blocks editing keys, changing preferences or refreshing the list ([#13](https://github.com/BaronCyrus/dsh-packycode-api/issues/13)).
+- Limit each balance refresh to four concurrent keys and a 20-second network budget across fallback hosts. Keep successful balances, mark older figures as stale on failure and ignore superseded results. A separate switch disables automatic balance reads for both Settings cards.
+- Label generated images returned to the parent session with the producer-owned source `plugin:packycode-api` so DSH session format v4 accepts the message ([#12 follow-up](https://github.com/BaronCyrus/dsh-packycode-api/issues/12#issuecomment-7885065438)).
+
 ## 1.8.10
 
 - Fixed Codex CLI 0.179.0 starting a read-only thread when DSH requested workspace writes on Windows ([#12](https://github.com/BaronCyrus/dsh-packycode-api/issues/12)). The plugin now selects the `unelevated` sandbox implementation in its private Windows configuration. Personal Codex settings and generated macOS and Linux configurations are unchanged.

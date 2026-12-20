@@ -28,7 +28,7 @@ import { createCachedRead } from './cached-read.js'
 import { PACKYCODE_COVERED_MODEL_IDS } from './catalog.js'
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants.js'
 import { statusHostOrder } from './hosts.js'
-import { ambientFetch, boundedFetch } from './request.js'
+import { ambientFetch, boundedFetch, mapLimited } from './request.js'
 
 /** A model id no gateway routes; its refusal is what names the groups. */
 export const GROUP_PROBE_MODEL = 'dsh-packycode-group-probe'
@@ -49,21 +49,6 @@ const MAX_DESCRIPTION = 80
 const KEY_CONCURRENCY = 4
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-
-/** Run `task` over `items`, at most `limit` at a time, keeping their order. */
-async function mapLimited(items, limit, task) {
-  const results = new Array(items.length)
-  let next = 0
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next
-      next += 1
-      results[index] = await task(items[index], index)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  return results
-}
 
 /** The gateway refused the key itself; it reaches no model at all. */
 class RejectedKeyError extends Error {
