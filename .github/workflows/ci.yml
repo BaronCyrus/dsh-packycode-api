@@ -28,3 +28,26 @@ jobs:
         run: |
           pnpm run build
           git diff --exit-code -- lib
+
+  codex-windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check all three sandbox modes with Codex CLI 0.179.0
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'codex-sandbox-test'
+          npm install --prefix $prefix --include=optional --ignore-scripts --no-audit --no-fund '@openai/codex@0.179.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PACKYCODE_TEST_CODEX_BIN = Join-Path $prefix 'node_modules/@openai/codex/bin/codex.js'
+          node --test tests/codex-windows.test.mjs

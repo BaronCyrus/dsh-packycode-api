@@ -23,12 +23,15 @@ export const MAX_CODEX_STREAM_RETRIES = 5
 const MISSING = '找不到官方 Codex CLI。请在设置 → PackyCode → Codex CLI 安装或更新 @openai/codex。 / Install or update @openai/codex in PackyCode settings.'
 
 /** The key lives only in the provider process. In particular it is absent from shell tools and config.toml. */
-export function codexConfiguration({ model, contextWindow, tools, streamRetries = tools ? MAX_CODEX_STREAM_RETRIES : 0 }, cwd, env) {
+export function codexConfiguration({
+  model, contextWindow, tools, streamRetries = tools ? MAX_CODEX_STREAM_RETRIES : 0, platform = process.platform,
+}, cwd, env) {
   if (!Number.isInteger(streamRetries) || streamRetries < 0 || streamRetries > MAX_CODEX_STREAM_RETRIES) throw new Error('Invalid Codex retry limit.')
   const literal = JSON.stringify
   const catalog = codexCatalogPath({ model, contextWindow }, env.CODEX_HOME)
-  const shell = { HOME: env.HOME, PATH: env[pathKey(env)] ?? '' }
-  if (process.platform === 'win32') Object.assign(shell, { USERPROFILE: env.HOME, SystemRoot: env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows' })
+  const windows = platform === 'win32'
+  const shell = { HOME: env.HOME, PATH: env[pathKey(env, platform)] ?? '' }
+  if (windows) Object.assign(shell, { USERPROFILE: env.HOME, SystemRoot: env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows' })
   return [
     'model_provider = "packycode"', 'model = ' + literal(model),
     'model_context_window = ' + contextWindow,
@@ -46,6 +49,9 @@ export function codexConfiguration({ model, contextWindow, tools, streamRetries 
       ? ['request_max_retries = 0', 'stream_max_retries = ' + streamRetries] : []),
     '[projects.' + literal(cwd) + ']', 'trust_level = "untrusted"',
     '[sandbox_workspace_write]', 'network_access = false', 'exclude_tmpdir_env_var = true', 'exclude_slash_tmp = true',
+    // Windows CLI 0.179 can downgrade workspace-write to readOnly without a
+    // sandbox implementation. The DSH permission mode still comes from thread/start.
+    ...(windows ? ['[windows]', 'sandbox = "unelevated"'] : []),
     '[history]', 'persistence = "none"', '[analytics]', 'enabled = false',
     '[features]', 'apps = false', 'plugins = false', 'hooks = false', 'multi_agent = false',
     ...(tools ? ['default_mode_request_user_input = true'] : []),

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.10
+
+- Fixed Codex CLI 0.179.0 starting a read-only thread when DSH requested workspace writes on Windows ([#12](https://github.com/BaronCyrus/dsh-packycode-api/issues/12)). The plugin now selects the `unelevated` sandbox implementation in its private Windows configuration. Personal Codex settings and generated macOS and Linux configurations are unchanged.
+- Keep the DSH permission preset and approval checks in force. A mismatched sandbox still stops startup before a turn begins. Added Windows CI coverage for all three permission modes with the official CLI.
+
 ## 1.8.9
 
 - Fixed Codex CLI recovery after a stream idle timeout following a successful tool call ([#11](https://github.com/BaronCyrus/dsh-packycode-api/issues/11)). With retries enabled, DSH has up to 30 seconds to reconnect once to the same live turn. The plugin checks the receipt, input, checkpoint and session settings before resuming output. It never resubmits the task for this recovery.

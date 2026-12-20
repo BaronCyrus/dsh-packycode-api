@@ -74,7 +74,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(id, {})
   } else if (method === 'thread/start') {
     spec = params
-    const mode = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite' }[spec.sandbox]
+    // Windows CLI 0.179.0 falls back to readOnly without a configured sandbox.
+    const downgrade = process.env.FAKE_CODEX_WINDOWS === '1' && spec.sandbox === 'workspace-write'
+      && !config.includes('[windows]\nsandbox = "unelevated"\n')
+    const mode = downgrade ? 'readOnly'
+      : { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[spec.sandbox]
     reply(id, { ...spec, sandbox: { type: mode }, reasoningEffort: spec.config.model_reasoning_effort, thread: { id: threadId, ephemeral: spec.ephemeral } })
   } else if (method === 'turn/steer') {
     if (params.threadId !== threadId || params.expectedTurnId !== turnId
