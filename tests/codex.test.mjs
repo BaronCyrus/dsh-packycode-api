@@ -704,6 +704,97 @@ test('an interrupted response retains the thread and tool history only for a new
   assert.equal(state.processCount, 1)
 })
 
+for (const [prompt, cause, nativeCode, status, label] of [
+  ['post-tool-stream', 'stream', 'other', undefined, '上游响应流中断'],
+  ['post-tool-timeout', 'timeout', 'responseStreamDisconnected', undefined, '上游响应超时'],
+  ['post-tool-retries', 'exhausted', 'responseTooManyFailedAttempts', 503, '重试次数已用尽'],
+  ['post-tool-auth', 'auth', 'httpConnectionFailed', 401, '身份验证失败'],
+  ['post-tool-rate', 'rate', 'rateLimitExceeded', undefined, '请求频率受限'],
+  ['post-tool-context', 'context', 'contextWindowExceeded', undefined, '上下文超限'],
+  ['post-tool-unknown', 'unknown', 'other', undefined, '原因未知'],
+]) test('post-tool failure reports only safe evidence and never replays: ' + prompt, async t => {
+  const { step, state, receipt, agent, codex, http, ring } = await setup(t)
+  state.mode = 'workspace-write'
+  const messages = [user(prompt)]
+  const first = await step(messages)
+  messages.push(first.message(), await receipt(first))
+  const failed = await step(messages)
+  const failure = failed.finish.failure
+  assert.equal(failure.code, 'PI_AI_ERROR')
+  assert.ok(failure.message.includes(label))
+  assert.match(failure.message, /已完成工具操作.*已停止自动重试.*原线程已保留/)
+  assert.match(failure.message, /诊断信息/)
+  assert.match(failure.message, /Request ID 01M4Q6FJ05BX8Z4SWZ01RXSNSS/)
+  if (status) assert.ok(failure.message.includes('HTTP ' + status))
+  const events = codex.events(agent.session.id)
+  assert.equal(events.length, 1)
+  const [event] = events
+  assert.deepEqual([event.cause, event.nativeCode, event.status], [cause, nativeCode, status])
+  assert.equal(event.requestId, '01M4Q6FJ05BX8Z4SWZ01RXSNSS')
+  assert.equal(event.threadRetained, true)
+  assert.equal(event.toolCount, 1)
+  assert.equal(event.stage, 'after-tool')
+  assert.equal(event.retry, false)
+  assert.equal(event.turnStatus, 'failed')
+  const report = JSON.stringify([failed.finish, events, state.failure])
+  for (const privateValue of [key, 'unrelated-secret', '/private/project', 'private-command-and-output', 'echo 1', agent.session.id]) {
+    assert.ok(!report.includes(privateValue))
+  }
+  assert.ok((await ring.list()).keys.every(k => !k.disabled))
+  assert.equal((await step(messages)).finish.kind, 'error')
+  await codex.endTurn(agent.session.id)
+  const next = data(await step([...messages, user('report the result only')]))
+  assert.equal(next.turns, 2)
+  assert.deepEqual(next.input, [{ type: 'text', text: 'report the result only' }])
+  assert.equal(state.processCount, 1)
+  assert.deepEqual(http, [])
+})
+
+test('a stream retry after a completed command stops before the repeated command, even read-only', async t => {
+  const { step, receipt, state, codex, agent } = await setup(t)
+  const messages = [user('post-tool-retry-notice')]
+  const first = await step(messages)
+  messages.push(first.message(), await receipt(first))
+  const failed = await step(messages)
+  assert.equal(failed.call, undefined)
+  assert.equal(failed.finish.failure.code, 'PI_AI_ERROR')
+  assert.match(failed.finish.failure.message, /responseStreamDisconnected.*HTTP 503/)
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal(state.processCount, 1)
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.retry, e.toolCount, e.threadRetained]), [[false, 1, false]])
+})
+
+test('a tool reported only by the terminal frame cannot cause a new turn or fabricated receipt', async t => {
+  const { step, state, codex, agent } = await setup(t)
+  const messages = [user('post-tool-unseen')]
+  const result = await step(messages)
+  assert.equal(result.finish.failure.code, 'PI_AI_ERROR')
+  assert.match(result.finish.failure.message, /HTTP 503/)
+  assert.doesNotMatch(result.finish.failure.message, /private tool failure|原线程已保留/)
+  assert.equal(result.call, undefined)
+  assert.equal(codex.events(agent.session.id).at(-1).threadRetained, false)
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal(state.processCount, 1)
+})
+
+for (const prompt of ['post-tool-exit', 'post-tool-unfinished']) {
+  test('no thread recovery on ' + prompt, async t => {
+    const { step, receipt, agent, codex, state } = await setup(t)
+    const messages = [user(prompt)]
+    const first = await step(messages)
+    messages.push(first.message(), await receipt(first))
+    const failed = await step(messages)
+    assert.equal(failed.finish.failure.code, 'PI_AI_ERROR')
+    assert.doesNotMatch(failed.finish.failure.message, /原线程已保留/)
+    const event = codex.events(agent.session.id).at(-1)
+    assert.equal(event.threadRetained, false)
+    assert.equal(event.cause, prompt === 'post-tool-exit' ? 'exit' : 'server')
+    assert.equal(codex.stats().live, 0)
+    assert.equal((await step(messages)).finish.kind, 'error')
+    assert.equal(state.processCount, 1)
+  })
+}
+
 test('a policy refusal with an unfinished action closes the thread even after an earlier success', async t => {
   const { step, receipt, codex } = await setup(t)
   const messages = [user('partial-refusal')]
@@ -806,6 +897,23 @@ test('a pending native receipt plus user input cannot cross into HTTP if the key
 const checkpoint = id => createUserMessage({
   source: { kind: 'compact-checkpoint', compactionId: id },
   content: [{ type: 'text', text: 'Summary ' + id }],
+})
+
+test('after compaction a confirmed receipt anchors an explicit follow-up on the retained CLI', async t => {
+  const { step, state, receipt, codex, agent } = await setup(t)
+  state.mode = 'workspace-write'
+  const task = user('post-tool-stream')
+  const action = await step([task])
+  const messages = [checkpoint('prefix'), action.message(), await receipt(action)]
+  const failed = await step(messages)
+  assert.match(failed.finish.failure.message, /原线程已保留/)
+  await codex.endTurn(agent.session.id)
+  assert.equal((await step(messages)).finish.kind, 'error')
+  assert.equal((await step([task])).finish.kind, 'error')
+  const next = data(await step([...messages, user('only report saved results')]))
+  assert.equal(next.turns, 2)
+  assert.deepEqual(next.input, [{ type: 'text', text: 'only report saved results' }])
+  assert.equal(state.processCount, 1)
 })
 
 test('policy refusals distinguish fresh, live, restored and cross-model turns without recording history', async t => {
@@ -1221,31 +1329,51 @@ for (const prompt of ['echo-first', 'lost-ack', 'end-echo', 'missing-echo', 'for
   })
 }
 
-for (const prompt of ['transient', 'after-read', 'recover-steer']) {
-  test('one empty same-thread continuation preserves recorded input and actions: ' + prompt, async t => {
-    const { step, codex, agent, receipt, state, http } = await setup(t)
+test('before any tool, a transient failure can continue once without reposting the input', async t => {
+  const { step, codex, agent, state, http } = await setup(t)
+  const answer = data(await step([user('transient')], { reasoningEffort: 'low' }))
+  assert.deepEqual(answer, { turns: 2, text: 'transient', effort: 'low', serviceTier: 'default', notes: [] })
+  assert.deepEqual(codex.events(agent.session.id).map(e => [e.stage, e.retrySource, e.outcome, e.attempt]), [
+    ['before-tool', 'continuation', 'recovered', 1],
+  ])
+  assert.equal(state.processCount, 1)
+  assert.equal(state.failure, undefined)
+  assert.deepEqual(http, [])
+})
+
+for (const prompt of ['after-read', 'recover-steer']) {
+  test('a failed read-only turn cannot start a second tool via an empty continuation: ' + prompt, async t => {
+    const starts = [], steers = []
+    const { step, codex, agent, receipt, state, http } = await setup(t, { launch(...args) {
+      const child = spawn(...args)
+      const write = child.stdin.write
+      child.stdin.write = function (chunk, ...rest) {
+        const frame = JSON.parse(chunk)
+        if (frame.method === 'turn/start') starts.push(frame.params.input)
+        if (frame.method === 'turn/steer') steers.push(frame.params.input)
+        return write.call(this, chunk, ...rest)
+      }
+      return child
+    } })
     const messages = [user(prompt)]
-    const result = await step(messages, { reasoningEffort: 'low' })
-    const priorTool = prompt !== 'transient'
+    const first = await step(messages)
+    messages.push(first.message(), await receipt(first))
     const steered = prompt === 'recover-steer'
-    if (priorTool) {
-      assert.equal(result.finish.kind, 'tool-calls')
-      messages.push(result.message(), await receipt(result))
-      if (steered) messages.push(user('hold the previous note'))
-    }
-    const answer = data(priorTool ? await step(messages) : result)
-    assert.equal(answer.turns, 2)
-    assert.equal(answer.text, prompt)
-    assert.equal(answer.effort, 'low')
-    assert.equal(answer.serviceTier, 'default')
-    assert.deepEqual(answer.notes, steered ? [[{ type: 'text', text: 'hold the previous note' }]] : [])
+    if (steered) messages.push(user('hold the previous note'))
+    const failed = await step(messages)
+    assert.equal(failed.finish.failure.code, 'PI_AI_ERROR')
+    assert.equal(failed.call, undefined)
+    assert.match(failed.finish.failure.message, /原线程已保留/)
+    assert.equal((await step(messages)).finish.kind, 'error')
+    assert.deepEqual(starts, [[{ type: 'text', text: prompt }]])
     const events = codex.events(agent.session.id)
-    assert.deepEqual(events.filter(e => e.retry).map(e => [e.stage, e.retrySource, e.outcome, e.attempt]), [
-      [priorTool ? 'after-tool' : 'before-tool', 'continuation', 'recovered', 1],
-    ])
+    assert.equal(events.some(e => e.retry), false)
     if (steered) assert.equal(events.find(e => e.kind === 'steering').confirmed, 1)
+    await codex.endTurn(agent.session.id)
+    assert.equal(data(await step([...messages, user('summarize only')])).turns, 2)
+    assert.deepEqual(starts.slice(1), [[{ type: 'text', text: 'summarize only' }]])
+    assert.deepEqual(steers, steered ? [[{ type: 'text', text: 'hold the previous note' }]] : [])
     assert.equal(state.processCount, 1)
-    assert.equal(state.failure, undefined)
     assert.deepEqual(http, [])
   })
 }
@@ -1275,7 +1403,7 @@ for (const prompt of ['unrecorded', 'partial', 'inflight', 'after-read']) {
   })
 }
 
-test('permission changes during the retry delay stop the continuation', async t => {
+test('permission changes after the tool receipt stop the continuation', async t => {
   const { step, state, agent, codex, receipt } = await setup(t)
   const messages = [user('after-read')]
   const first = await step(messages)
@@ -1298,7 +1426,7 @@ test('a later refusal cannot relabel an earlier recovered step or duplicate its 
   ])
 })
 
-test('an addition admitted during backoff runs once after recovery, ahead of queued input', async t => {
+test('late input on a failed tool turn cannot trigger automatic work or consume queued input', async t => {
   const { step, receipt, agent, codex } = await setup(t)
   const queued = user('queued')
   agent.inbox = { nextStep: [], nextTurn: [queued] }
@@ -1306,14 +1434,15 @@ test('an addition admitted during backoff runs once after recovery, ahead of que
   const action = await step(messages)
   messages.push(action.message(), await receipt(action))
   await delay(30)
-  const answer = await step([...messages, user('late addition')])
-  assert.equal(answer.finish.kind, 'stop')
-  const [recovered, addition] = answer.answer.split('\n\n').map(value => JSON.parse(value))
-  assert.equal(recovered.turns, 2)
-  assert.equal(addition.turns, 3)
-  assert.deepEqual(addition.input, [{ type: 'text', text: 'late addition' }])
+  messages.push(user('late addition'))
+  const answer = await step(messages)
+  assert.equal(answer.finish.kind, 'error')
+  assert.match(answer.finish.failure.message, /未确认补充消息/)
+  assert.equal(answer.call, undefined)
+  assert.equal((await step(messages)).finish.kind, 'error')
   assert.deepEqual(agent.inbox.nextTurn, [queued])
-  assert.equal(codex.events(agent.session.id).find(e => e.kind === 'steering')?.confirmed, 1)
+  assert.equal(codex.stats().live, 0)
+  assert.equal(codex.events(agent.session.id).some(e => e.retry), false)
 })
 
 test('an in-progress native retry is cancelled with the owning session', async t => {

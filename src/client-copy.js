@@ -4,7 +4,10 @@
  * @module dsh-packycode-api/client-copy
  */
 
+import { codexCauseLabels } from './codex-failure-copy.js'
+
 export const zh = {
+  ...codexCauseLabels('zh'),
   nav: 'PackyCode',
   intro: '填入 PackyCode（PackyAPI）的 API Key 即可使用内置模型路由。多个 Key 按顺序使用：额度用尽或失效时自动切到下一个；某个 Key 的分组用不了所选模型时，自动改用分组合适的 Key。',
 
@@ -160,7 +163,11 @@ export const zh = {
   codexEffectiveWindow: 'CLI 回报窗口',
   codexLastInput: '最近一次输入',
   codexThreadInput: '线程累计输入',
-  codexDiagHint: '显示本次运行中该会话的插话确认数、拒绝与重试结果。插话计数为 Codex 已记录条数 / 提交条数。联系网关支持时请提供时间、模型和请求 ID。',
+  codexDiagHint: '记录仅保留在本次运行中。请在重启前复制发生时间、模型、失败原因、错误码、工具回执数、线程状态和请求 ID（如有）。插话计数为 Codex 已记录条数 / 提交条数。',
+  codexRetained: '原线程已保留，等待新消息',
+  codexNotRetained: '原线程未保留',
+  codexPendingAction: '工具尚未结束',
+  codexAwaitingDecision: '等待用户确认',
   codexInterrupted: '工具调用期间或之后中断',
   codexIdleTimeout: '流空闲超时',
   codexReattach: '接收原轮次输出',
@@ -423,6 +430,7 @@ export const zh = {
 }
 
 export const en = {
+  ...codexCauseLabels('en'),
   nav: 'PackyCode',
   modelsTitle: 'Visible models',
   modelsIntro: 'Only selected PackyCode models appear when switching models. All are selected by default. Changes apply immediately; existing sessions can keep their current model.',
@@ -593,7 +601,11 @@ export const en = {
   codexEffectiveWindow: 'CLI reported window',
   codexLastInput: 'Last request input',
   codexThreadInput: 'Cumulative thread input',
-  codexDiagHint: 'Recent steering confirmations, refusals and retry outcomes for this session. Steering counts show messages recorded by Codex / submitted. Share the time, model and request ID with gateway support.',
+  codexDiagHint: 'Before restarting, copy the time, model, cause, error code, tool count, thread status and any request ID. These records are kept only for this run. Steering counts show messages recorded by Codex / submitted.',
+  codexRetained: 'Thread retained for a new message',
+  codexNotRetained: 'Thread not retained',
+  codexPendingAction: 'Unfinished tool',
+  codexAwaitingDecision: 'Waiting for user confirmation',
   codexInterrupted: 'Interrupted during or after tool use',
   codexIdleTimeout: 'Stream idle timeout',
   codexReattach: 'Resume original turn output',

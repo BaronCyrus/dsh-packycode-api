@@ -53,7 +53,8 @@ function CodexEventStatus({ event, t }) {
       idle && t('codexIdleTimeout'), idle && event.timeoutMs && event.timeoutMs / 1000 + 's',
       event.retry && t(idle ? 'codexReattach' : event.retrySource === 'continuation' ? 'codexContinue' : 'codexRetry'),
       event.attempt && '#' + event.attempt,
-      !event.retry && event.kind === 'transport' && t(event.stage === 'before-tool' ? 'codexRetryFailed' : 'codexInterrupted'),
+      !event.retry && event.kind === 'transport' && !event.cause && t(event.stage === 'before-tool' ? 'codexRetryFailed' : 'codexInterrupted'),
+      event.kind === 'transport' && event.cause && t('codexCause_' + event.cause),
       REASONS[event.kind] && t(REASONS[event.kind])]
   return <span className="pkc-chip" data-tone={ok ? 'success' : neutral ? 'neutral' : 'danger'}>
     {[...label, outcome && t(outcome)].filter(Boolean).join(' · ')}
@@ -75,6 +76,10 @@ function CodexIncidents({ events, t }) {
       <div className="pkc-meta">{[localTime(event.time), event.model, event.reasoningEffort, event.serviceTier,
         event.toolCount && event.kind !== 'steering' && t('codexReceiptCount') + ' ' + event.toolCount,
         event.groups?.join(' / '), event.cliVersion && 'Codex ' + event.cliVersion, event.transport].filter(Boolean).join(' · ')}</div>
+      {event.turnStatus && <div className="pkc-meta">{[
+        event.nativeCode, event.pendingAction && t('codexPendingAction'), event.awaitingDecision && t('codexAwaitingDecision'),
+        t(event.threadRetained ? 'codexRetained' : 'codexNotRetained'),
+      ].filter(Boolean).join(' · ')}</div>}
       {event.requestId && <span className="pkc-mono">Request ID {event.requestId}</span>}
     </div>)}
   </div>

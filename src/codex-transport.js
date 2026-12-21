@@ -8,6 +8,8 @@ import { readReviewSections } from './auto-review.js'
 import { planAnswer } from './claude-cli-transport.js'
 import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
 import { locateCodex, MAX_CODEX_STREAM_RETRIES, openCodexSession } from './codex-app-server.js'
+import { codexFailureFacts, codexFailureReason } from './codex-recovery.js'
+import { codexCauseMessage } from './codex-failure-copy.js'
 import { codexOutput, createCodexUsageMeter, startCodexTurn } from './codex-turn.js'
 import { PROVIDER } from './constants.js'
 import { currentRequest } from './request-context.js'
@@ -39,6 +41,20 @@ function matchesReceipt(message, ticket) {
 function compactedBefore(messages, history, boundary, previous) {
   const checkpoint = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
   return checkpoint >= 0 && checkpoint < boundary && checkpointKey(history) !== previous
+}
+
+/** A failed turn can outlive the user message compacted out by DSH. Only
+ * an explicit follow-up after the same receipt may use that live thread. */
+function followUpIndex(entry, messages, history, boundary) {
+  const saved = entry.retainedReceipt
+  if (!saved) return resumeIndex(history, entry.lastUser, entry.checkpoints)
+  const receipt = messages[boundary]
+  if (!matchesReceipt(receipt, saved.ticket) || receipt.id !== saved.id || receipt.isError !== false
+    || checkpointKey(history) !== entry.checkpoints) return -1
+  const tail = new Set(messages.slice(boundary + 1).filter(m => m.role === 'user').map(m => m.id))
+  const first = history.findIndex(m => m.role === 'user' && tail.has(m.id))
+  if (first < 0) throw new Error(INTERRUPTED)
+  return first - 1
 }
 
 /** DSH appends a tool result and any admitted steering messages in the same
@@ -114,7 +130,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     })
   }
   function record(entry, facts, retry, extra) {
-    if (!entry.session || (!extra && !facts.policy && facts.status !== 403 && !entry.turn?.ranTool)) return
+    if (!entry.session || (!extra && !facts.policy && facts.status !== 403 && !entry.turn?.ranTool && !entry.hadReceipt)) return
     const turn = entry.turn
     const event = {
       time: new Date().toISOString(), model: entry.model, purpose: entry.purpose, groups: entry.groups,
@@ -125,7 +141,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       ...(facts.status ? { status: facts.status } : {}),
       kind: facts.policy ? 'client-policy' : facts.testMessage ? 'test-message' : facts.planAccess ? 'plan-access'
         : facts.status === 403 ? 'forbidden' : 'transport',
-      stage: !turn ? 'startup' : turn.completedAction ? 'after-tool' : turn.ranTool ? 'tool-started' : 'before-tool',
+      stage: !turn ? 'startup' : turn.completedAction || entry.hadReceipt ? 'after-tool' : turn.ranTool ? 'tool-started' : 'before-tool',
       ...(turn?.toolCount ? { toolCount: turn.toolCount } : {}),
       retry, ...extra,
     }
@@ -143,9 +159,11 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       retries.length = 0
     }
     return {
-      observeFailure(facts) {
-        record(entry, facts, false, attempts ? { attempts } : undefined)
+      observeFailure(facts, reason) {
+        const incident = record(entry, facts, false, attempts ? { attempts } : undefined)
+        if (incident && (entry.turn?.ranTool || entry.hadReceipt)) Object.assign(incident, reason)
         observeFailure?.(facts)
+        return incident
       },
       observeRetry(facts, retrySource) {
         const event = record(entry, facts, true, { retrySource, attempt: ++attempts, outcome: 'pending' })
@@ -270,7 +288,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       }] })
     }
     const continuation = !!entry?.turn
-    const resume = entry && !continuation ? resumeIndex(history, entry.lastUser, entry.checkpoints) : -1
+    const resume = entry && !continuation ? followUpIndex(entry, request.messages, history, boundary) : -1
     // A native turn can span several DSH calls. Apply a window change at
     // the next user turn, never halfway through displaying its tool receipts.
     if (entry && (entry.identity !== identity || (!continuation && (entry.cli?.ended || resume < 0
@@ -380,7 +398,8 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       }
       const start = (input, lateCount) => startCodexTurn({
         cli: entry.cli, blocks: input, access: policy, signal, apiKey, lateCount,
-        mayContinue: id && entry.streamRetries > 0 && (() => {
+        mayContinue: id && entry.streamRetries > 0 && (source => {
+          if (source === 'continuation' && entry.hadReceipt) return false
           if (signal.aborted || entry.revision !== revision?.()) return false
           if (entry.groups.length && !groupsFor?.(apiKey)?.some(group => entry.groups.includes(group))) return false
           const current = access(request)
@@ -390,6 +409,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         effort: entry.effort, serviceTier: entry.serviceTier, dispose: cancel, meter: entry.meter,
       })
       if (!continuation) {
+        entry.retainedReceipt = undefined
         entry.pendingUser = user
         entry.checkpoints = checkpointKey(history)
         entry.turn = start(blocks)
@@ -457,16 +477,32 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       const unknown = entry.steering || entry.late || error?.codexSteerUnknown
       // Only an explicit follow-up can use these native results. Preserve them
       // even if the gateway rejects that follow-up before its first tool.
-      const completed = entry.turn?.completedAction
+      const completed = entry.turn?.completedAction && !entry.turn.pendingAction && !entry.turn.awaitingDecision
       const previousResults = !ran && stoppedAt && entry.lastUser === stoppedAt
-      const keepHistory = error?.codexRefusal
-        ? error.codexClientPolicy && !entry.turn?.pendingAction && (completed || previousResults)
-        : ran
-      const canResume = keepHistory && error?.codexTurnFailed
-        && !entry.cli.ended && !signal.aborted && id && user && !unknown
+      const keepHistory = error?.codexRefusal ? error.codexClientPolicy : ran
+      const compacted = entry.pendingUser !== user && ticket && result?.id && result.isError === false
+        && matchesReceipt(result, ticket) && compactedBefore(request.messages, history, boundary, entry.checkpoints)
+      const canResume = !!(keepHistory && (completed || previousResults) && error?.codexTurnFailed
+        && !entry.cli.ended && !signal.aborted
+        && entry.revision === revision?.() && id && entry.pendingUser && (user === entry.pendingUser || compacted) && !unknown)
+      if (ran && !signal.aborted && !options.signal?.aborted) {
+        // A process exit may arrive without a native error frame at all.
+        const incident = error?.codexIncident ?? record(entry, codexFailureFacts(error, apiKey), false, codexFailureReason(error, apiKey))
+        if (incident) {
+          if (error?.codexInterrupted && incident.cause === 'unknown') incident.cause = 'interrupted'
+          Object.assign(incident, {
+            turnStatus: error?.codexTurnFailed ? 'failed' : error?.codexInterrupted ? 'interrupted' : 'stopped',
+            threadRetained: canResume, pendingAction: entry.turn?.pendingAction, awaitingDecision: entry.turn?.awaitingDecision,
+            activity: entry.turn?.lastActivity,
+          })
+          if (request.codexDelivery) request.codexDelivery.postToolReason = codexCauseMessage(incident, !error?.codexRefusal)
+        }
+      }
       if (canResume) {
-        interrupted.set(id, user)
-        entry.lastUser = user
+        interrupted.set(id, entry.pendingUser)
+        entry.lastUser = entry.pendingUser
+        entry.checkpoints = checkpointKey(history)
+        if (compacted) entry.retainedReceipt = { ticket, id: result.id }
         entry.pendingUser = entry.ticket = undefined
         entry.waitingForInput = false
       } else dispose(entry)

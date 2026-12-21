@@ -199,6 +199,41 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (text === 'after-read') {
       action(1)
       failed(504)
+    } else if (text === 'post-tool-retry-notice') {
+      action(1)
+      event('error', { willRetry: true, error: {
+        message: 'Reconnecting', additionalDetails: 'HTTP 503 ' + secret,
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+      } })
+      // An allowed stream retry could ask Codex to execute the command again.
+      event('item/completed', { item: { ...command('completed'), id: 'repeat', command: 'echo 1' } })
+      finish('wrongly retried')
+    } else if (text === 'post-tool-unseen') {
+      event('turn/completed', { turn: {
+        id: turnId, status: 'failed', items: [command('completed')],
+        error: { message: 'HTTP 503 ' + secret + ' private tool failure', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } } },
+      } })
+    } else if (text.startsWith('post-tool-')) {
+      action(1)
+      const privateText = secret + ' Bearer unrelated-secret /private/project/report.md private-command-and-output'
+      const error = {
+        'post-tool-stream': { message: 'Upstream response stream was interrupted ' + privateText, codexErrorInfo: 'other' },
+        'post-tool-timeout': { message: 'stream disconnected before completion: timed out ' + privateText,
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } },
+        'post-tool-retries': { message: 'Retry limit exceeded ' + privateText,
+          data: { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 503 } } } },
+        'post-tool-auth': { message: 'invalid api key ' + privateText, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } },
+        'post-tool-rate': { message: privateText, codexErrorInfo: 'rateLimitExceeded' },
+        'post-tool-context': { message: 'context_length_exceeded ' + privateText, codexErrorInfo: 'contextWindowExceeded' },
+        'post-tool-unknown': { message: privateText, codexErrorInfo: { [privateText]: { httpStatusCode: 503 } } },
+        'post-tool-unfinished': { message: 'Unexpected HTTP status 502 ' + privateText, codexErrorInfo: 'other' },
+      }[text]
+      if (text === 'post-tool-unfinished') event('item/started', { item: command('inProgress') })
+      if (text === 'post-tool-exit') { process.stdout.write('', () => process.exit(0)); continue }
+      event('error', { willRetry: false, error: {
+        ...error, additionalDetails: privateText + ' (request id: 01M4Q6FJ05BX8Z4SWZ01RXSNSS)',
+      } })
+      event('turn/completed', { turn: { id: turnId, status: 'failed', error: { message: 'Request failed', codexErrorInfo: 'other' } } })
     } else if (text === 'recovered-before-refusal') {
       event('error', { willRetry: true, error: { message: 'HTTP 503 temporary' } })
       action(1)

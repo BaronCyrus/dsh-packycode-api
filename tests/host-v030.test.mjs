@@ -794,6 +794,23 @@ async function codexCompaction(t, prompt, open, reasoningEffort = 'high') {
   return { ctx, agent, codex, config, events, step, current, input }
 }
 
+for (const prompt of ['post-tool-stream', 'post-tool-auth', 'post-tool-timeout', 'post-tool-retries', 'post-tool-context']) {
+  test(`DSH ${runtimeVersion} never schedules another request for ${prompt}`, async t => {
+    const { ctx, codex, config, events, step } = await codexCompaction(t, prompt)
+    const prepared = await ctx.llm.prepareCall(config)
+    assert.equal(await step(), 'echo 1')
+    const failure = await step()
+    assert.equal(failure.code, 'PI_AI_ERROR')
+    assert.ok(!prepared.retryPolicy.retryableCodes.includes(failure.code))
+    assert.match(failure.message, /已停止自动重试/)
+    assert.match(failure.message.slice(0, 160), /Request ID 01M4Q6FJ05BX8Z4SWZ01RXSNSS/)
+    assert.doesNotMatch(failure.message, /fixture-credential|private-command|unrelated-secret|report\.md/)
+    assert.equal((await step()).code, 'PI_AI_ERROR')
+    assert.equal(events.filter(event => event.type === 'tool/result').length, 1)
+    assert.deepEqual(codex.stats(), { live: 1, opened: 1, continued: 0 })
+  })
+}
+
 test(`DSH ${runtimeVersion} compaction during a Codex image receipt keeps the active tool chain`, async t => {
   const { ctx, agent, codex, config, events, step, current, input } = await codexCompaction(t, 'image-series')
   assert.equal(await step(), 'echo 1')

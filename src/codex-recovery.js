@@ -1,7 +1,10 @@
 /** Evidence scoped to one Codex prompt. No prompts, tool output or native IDs enter diagnostics. */
 import { randomUUID } from 'node:crypto'
 import { isCodexAction } from './codex-tool-presentation.js'
-import { classifyClientPolicy, classifyGatewayFailure, classifyTestMessagePolicy } from './failures.js'
+import {
+  classifyClientPolicy, classifyCoverage, classifyGatewayFailure, classifyTestMessagePolicy,
+  classifyUpstreamServerError, classifyUpstreamStreamInterruption, INVALID_KEY_FAILURE, QUOTA_FAILURE,
+} from './failures.js'
 import { redactSecrets } from './secret-redactor.js'
 
 const CONNECTIONS = ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected']
@@ -37,6 +40,49 @@ export function codexFailureFacts(error, key, previous) {
     ...(httpStatus(status) ? { status } : {}),
     ...(requestId && !key?.includes(requestId) ? { requestId } : {}),
   }
+}
+
+// The app-server error union is open-ended. Only project known case names,
+// never arbitrary object keys, message text, RPC data or additionalDetails.
+const NATIVE_CAUSES = {
+  responseStreamDisconnected: 'stream', responseStreamConnectionFailed: 'connect', httpConnectionFailed: 'connect',
+  responseTooManyFailedAttempts: 'exhausted', contextWindowExceeded: 'context', modelNotFound: 'model',
+  rateLimitExceeded: 'rate', unauthorized: 'auth', badRequest: 'request', sandboxError: 'sandbox',
+  serverOverloaded: 'server', internalServerError: 'server', flexUnavailable: 'server', policyCapacityUnavailable: 'server',
+  sessionBudgetExceeded: 'quota', usageLimitExceeded: 'quota', apiKeySpendLimitExceeded: 'quota',
+  projectSpendLimitExceeded: 'quota', organizationSpendLimitExceeded: 'quota', gatewaySpendLimitExceeded: 'quota',
+  cyberPolicy: 'access', bioPolicy: 'access', misalignmentPolicyViolation: 'access', inferenceHookDenied: 'access',
+  tooManyDenials: 'access', other: 'unknown',
+}
+
+function nativeCodeOf(frame) {
+  const value = info(frame)
+  const code = typeof value === 'string' ? value : HTTP_ERRORS.find(name => value?.[name] != null)
+  return Object.hasOwn(NATIVE_CAUSES, code) ? code : undefined
+}
+
+/** Keep a specific earlier notification when turn/completed only reports "other". */
+export function codexFailureReason(error, key, previous, facts = codexFailureFacts(error, key, previous)) {
+  const last = nativeCodeOf(error)
+  const nativeCode = last && last !== 'other' ? last : nativeCodeOf(previous) ?? last
+  const text = details(error, previous, key)
+  const gateway = classifyGatewayFailure(text)
+  const { status } = facts
+  let cause = NATIVE_CAUSES[nativeCode] ?? 'unknown'
+  if (facts.policy || facts.testMessage || facts.planAccess) cause = 'access'
+  else if (gateway === QUOTA_FAILURE || status === 402) cause = 'quota'
+  else if (gateway === INVALID_KEY_FAILURE || status === 401) cause = 'auth'
+  else if (status === 403) cause = 'access'
+  else if (status === 429) cause = 'rate'
+  else if (cause === 'exhausted') return { cause, nativeCode }
+  else if (status === 408 || status === 504 || /\b(?:timeout|timed? out|ETIMEDOUT|UND_ERR_[A-Z_]*TIMEOUT)\b/iu.test(text)) cause = 'timeout'
+  else if (classifyUpstreamStreamInterruption(text) || /stream disconnected before completion|stream closed before response\.completed/iu.test(text)) cause = 'stream'
+  else if (status >= 500 || classifyUpstreamServerError(text)) cause = 'server'
+  else if (classifyCoverage(text)) cause = 'model'
+  else if (/context_length_exceeded|context window exceeded/iu.test(text)) cause = 'context'
+  else if (/\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EPIPE)\b|error sending request/iu.test(text)) cause = 'connect'
+  else if (/^Codex CLI (?:exited unexpectedly|input closed)\./u.test(text)) cause = 'exit'
+  return { cause, ...(nativeCode ? { nativeCode } : {}) }
 }
 
 /** Only a failed native turn may qualify. Never retry a refusal, a rejected RPC or an unknown error. */
@@ -81,14 +127,14 @@ export function allowNativeRetry(error, key, facts, progress) {
 
 /** Register before the RPC write. A steer response confirms admission only.
  * Both item notifications may echo the same input, including before the RPC response. */
-export function codexProgress({ sandbox, observeSteering }, lateCount) {
+export function codexProgress({ observeSteering }, lateCount) {
   const clientUserMessageId = randomUUID()
   const pending = new Map()
   const running = new Set()
   let recorded = false, confirmed = 0
-  let blocked = false, readOnly = true
-  // A rejected HTTP request has no response to replay. A broken stream
-  // might already have delivered output, so only read-only work qualifies.
+  let blocked = false, sawReply = false, sawTool = false
+  // Only an explicit standard-client refusal can retry the same request
+  // after a tool. On an ambiguous stream failure even a read can run twice.
   const settled = () => recorded && !blocked && !pending.size && !running.size
   if (lateCount) pending.set(clientUserMessageId, lateCount)
   function report(ended = false) {
@@ -107,15 +153,16 @@ export function codexProgress({ sandbox, observeSteering }, lateCount) {
         confirmed += count
         report()
       }
-    } else if (isCodexAction(value.type) && value.id) {
-      if (value.type !== 'commandExecution' || sandbox !== 'read-only') readOnly = false
+    } else if (isCodexAction(value.type)) {
+      sawTool = true
+      if (!value.id) { blocked = true; return }
       if (method === 'item/started') running.add(value.id)
       else {
         running.delete(value.id)
         if (value.status !== 'completed' || (value.type === 'commandExecution' && value.exitCode !== 0)) blocked = true
       }
     } else if (value.type === 'agentMessage') {
-      readOnly = false
+      sawReply = true
       if (method === 'item/completed' && value.phase === 'commentary') running.delete(value.id)
       else running.add(value.id)
     } else if (value.type !== 'reasoning') {
@@ -132,13 +179,18 @@ export function codexProgress({ sandbox, observeSteering }, lateCount) {
     declined: id => pending.delete(id),
     report,
     get unconfirmed() { return pending.size > 0 },
-    get canContinue() { return readOnly && settled() },
+    get sawTool() { return sawTool },
+    get canContinue() { return !sawTool && !sawReply && settled() },
     get canRetryRequest() { return settled() },
     block() { blocked = true },
     observe(method, params) {
       if (method === 'item/started' || method === 'item/completed') item(method, params.item)
+      if (['item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress'].includes(method)) {
+        sawTool = true
+        if (!running.has(params.itemId)) blocked = true
+      }
       if (method === 'item/agentMessage/delta' || method === 'item/fileChange/patchUpdated') {
-        readOnly = false
+        if (method === 'item/agentMessage/delta') sawReply = true
         running.add(params.itemId)
       }
       if (method === 'turn/completed') {

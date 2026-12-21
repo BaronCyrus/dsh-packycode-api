@@ -116,6 +116,15 @@ async function* classifyRouteFailures(stream, failureCodes, delivery) {
       yield chunk
       continue
     }
+    // Add safe evidence only after credential rotation and pi-ai classification.
+    // HTTP codes and timeout wording must never trigger replay of a tool step.
+    if (delivery?.postToolReason) {
+      // Session summaries retain only the first 160 characters.
+      const hint = failure.message.includes('诊断信息') ? '' : ' 详见「设置 → PackyCode → 诊断信息」。 / See PackyCode diagnostics.'
+      const message = delivery.postToolReason + '。' + failure.message + hint
+      yield { ...chunk, reason: { ...chunk.reason, failure: { ...failure, code: 'PI_AI_ERROR', message } } }
+      continue
+    }
     let code = failureCodes.get(failure.message)
     if (classifyTestMessagePolicy(failure.message)) code = TEST_MESSAGE_POLICY_CODE
     else if (code === undefined && failure.code === 'PI_AI_ERROR') {

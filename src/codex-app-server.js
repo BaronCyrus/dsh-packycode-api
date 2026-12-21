@@ -9,7 +9,7 @@ import manifest from '../package.json' with { type: 'json' }
 
 import { DEFAULT_API_HOST } from './constants.js'
 import { classifyGatewayFailure, explainTestMessagePolicyFailure, INVALID_KEY_FAILURE, QUOTA_FAILURE } from './failures.js'
-import { allowNativeRetry, codexFailureFacts, codexProgress, transientCodexFailure } from './codex-recovery.js'
+import { allowNativeRetry, codexFailureFacts, codexFailureReason, codexProgress, transientCodexFailure } from './codex-recovery.js'
 import { pathKey } from './locate.js'
 import { redactSecrets } from './secret-redactor.js'
 import { CODEX_TOKEN_VARIABLE as TOKEN, codexEnvironment, codexExecutable } from './codex-binary.js'
@@ -63,9 +63,16 @@ export function codexConfiguration({
 }
 
 function cliError(error, key, observe, previous, stopping = false) {
-  const detail = redactSecrets(error?.message ?? 'Codex CLI failed.', [key])
   const facts = codexFailureFacts(error, key, previous)
-  observe?.({ ...facts })
+  const failure = describeFailure(error, key, previous, stopping, facts)
+  // Bind the bounded diagnostic to this failure, not the last event in a
+  // session. A tool receipt can still be queued when this error arrives.
+  failure.codexIncident = observe?.({ ...facts }, codexFailureReason(error, key, previous, facts))
+  return failure
+}
+
+function describeFailure(error, key, previous, stopping, facts) {
+  const detail = redactSecrets(error?.message ?? 'Codex CLI failed.', [key])
   if (stopping) {
     // A retry notice carries the actual failure in additionalDetails. Never
     // copy those details into DSH or treat a generic 403 as a bad credential.
@@ -188,6 +195,7 @@ export async function openCodexSession(spec, launch = spawn) {
     }
     if (!matches) return
     turn.progress.observe(method, params)
+    if (turn.progress.sawTool) turn.onToolActivity?.()
     if (method === 'item/started' && isCodexAction(params.item?.type)) {
       spec.observeRecovery?.()
     }

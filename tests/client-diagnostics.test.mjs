@@ -152,3 +152,20 @@ test('Codex diagnostics show delivery counts and distinguish successful, failed 
   await page.click(zh.diagCopy)
   assert.deepEqual(JSON.parse(page.copied[0]).codex, codex)
 })
+
+test('Codex diagnostics show the safe cause, code and thread disposition after a tool', async t => {
+  const base = { time: '2026-12-21T07:18:46Z', purpose: 'chat', model: 'gpt-6.3-astra', stage: 'after-tool',
+    kind: 'transport', retry: false, turnStatus: 'failed', toolCount: 2 }
+  const codex = [
+    { ...base, cause: 'stream', nativeCode: 'responseStreamDisconnected', threadRetained: true },
+    { ...base, cause: 'timeout', status: 504, pendingAction: true, threadRetained: false },
+  ]
+  const page = await diagnosticsFixture(t, { codex })
+  await page.click(zh.diagGenerate)
+  for (const label of [zh.codexCause_stream, zh.codexCause_timeout, 'HTTP 504', 'responseStreamDisconnected',
+    zh.codexRetained, zh.codexNotRetained, zh.codexPendingAction, zh.codexReceiptCount + ' 2']) {
+    assert.ok(text(page.card()).includes(label), label)
+  }
+  await page.click(zh.diagCopy)
+  assert.deepEqual(JSON.parse(page.copied[0]).codex, codex)
+})

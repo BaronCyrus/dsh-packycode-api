@@ -3,6 +3,8 @@
  * No stored key, host profile or external model calls. Run after building.
  * node scripts/codex-steer-check.mjs [gpt-6.3-astra|gpt-6.2-sol] [--with-compaction] [--window=400k] [--low]
  * Use --fault=idle to hold the final reply past the 30s host watchdog.
+ * Use --fault=post-tool to fail after five writes and verify an explicit
+ * follow-up on the same live thread, with no automatic turn or duplicate write.
  * The remaining --fault=<case> options fail after command five.
  */
 import assert from 'node:assert/strict'
@@ -35,14 +37,15 @@ const fault = process.argv.find(arg => arg.startsWith('--fault='))?.slice(8)
 const httpAttempts = 1 + 4
 const faults = {
   idle: { write: true },
+  'post-tool': { status: 429, write: true, terminal: true },
   '503': { failures: 1 }, '503-write': { failures: 1, write: true },
-  disconnect: { retries: 1 },
+  disconnect: { terminal: true },
   '403': { status: 403, retries: 1 }, '403-write': { status: 403, retries: 1, write: true },
   '403-persistent': { status: 403, retries: 5, terminal: true },
   '403-denied': { status: 403, terminal: true },
   '403-limited': { status: 403, retries: 2, maxRetries: 2, terminal: true },
   '403-zero': { status: 403, maxRetries: 0, terminal: true },
-  persistent: { failures: httpAttempts * 6, retries: 5, terminal: true },
+  persistent: { failures: httpAttempts, terminal: true },
   write: { failures: httpAttempts, write: true, terminal: true },
 }
 assert.ok(!fault || Object.hasOwn(faults, fault))
@@ -66,6 +69,7 @@ const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-steering-')))
 const user = text => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
 const inbox = { nextStep: [], nextTurn: [] }
 let injected = 0, failedInput, continuations = 0
+let followUp = false
 let requests = 0, questions = 0, receipts = 0, inserted = 0, steers = 0, starts = 0, failure
 const seen = []
 function response(index) {
@@ -103,7 +107,7 @@ const server = createServer(async (req, res) => {
       assert.ok(input === failedInput, 'Continuation changed the recorded history')
       failedInput = undefined
     }
-    if (fault && requests === 5 && (injected < failures || terminal)) {
+    if (fault && requests === 5 && !followUp && (injected < failures || terminal)) {
       assert.ok(injected++ < failures, 'Too many recovery attempts')
       failedInput = input
       if (fault === 'disconnect') {
@@ -126,7 +130,7 @@ const server = createServer(async (req, res) => {
       results: body.input.filter(m => m.type === 'function_call_output' && JSON.stringify(m.output).includes(fixture)).length,
       choice: body.input.some(m => m.type === 'function_call_output' && JSON.stringify(m.output).includes('blue')),
     })
-    const item = response(index)
+    const item = response(followUp ? count + extra + 2 : index)
     const isCall = item.type === 'function_call'
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const emit = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
@@ -227,6 +231,11 @@ try {
       if (failure) throw failure
       if (terminal && builder.finish.kind === 'error') {
         assert.match(builder.finish.failure.message, /已停止自动重试/)
+        if (fault === 'post-tool') {
+          assert.equal(builder.finish.failure.code, 'PI_AI_ERROR')
+          assert.match(builder.finish.failure.message, /原线程已保留/)
+          assert.match(builder.finish.failure.message, /HTTP 429/)
+        }
         return 'stopped'
       }
       assert.notEqual(builder.finish.kind, 'error', 'Codex step failed at request ' + requests)
@@ -284,10 +293,23 @@ try {
   if (terminal) {
     assert.equal(events.at(-1).stage, 'after-tool')
     assert.equal(events.at(-1).kind, fault === '403-denied' ? 'plan-access' : status === 403 ? 'client-policy' : 'transport')
-    assert.equal(events.at(-1).status, status)
+    assert.equal(events.at(-1).status, fault === 'disconnect' ? undefined : status)
     assert.equal(requests, 5)
     assert.equal(starts, 1)
     assert.ok(markers.slice(0, 5).every(m => failedInput.split(m).length === 2))
+    if (fault === 'post-tool') {
+      assert.equal(events.at(-1).cause, 'rate')
+      assert.equal(events.at(-1).threadRetained, true)
+      await codex.endTurn(sessionId)
+      followUp = true
+      failedInput = undefined
+      assert.equal(await run(inbox.nextTurn.shift(), false), 'queued response')
+      assert.equal(codex.stats().opened, 1)
+      assert.equal(starts, 2)
+      assert.equal(requests, 6)
+      assert.equal(continuations, 0)
+      assert.deepEqual(readFileSync(join(cwd, 'steps.txt'), 'utf8').trim().split(/\r?\n/u), ['1', '2', '3', '4', '5'])
+    }
   } else {
     assert.equal(usage.threadInputTokens, inputTokens * (count + extra + 1))
     assert.ok(usage.threadInputTokens > usage.contextWindow)
@@ -305,7 +327,7 @@ try {
     const restored = withCompaction && index === count + extra + 1
     assert.equal(data.checkpoint, restored)
     assert.equal(data.choice, !!extra && !restored && index >= 1)
-    assert.equal(data.queued, Number(index === count + extra + 1))
+    assert.equal(data.queued, Number(index === count + extra + 1 || (followUp && index === 5)))
     assert.equal(data.results, restored ? 0 : completed)
     assert.deepEqual(data.notes, markers.map((_, n) => Number(n < completed)), 'Steering history at request ' + (index + 1))
   }

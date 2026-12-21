@@ -230,7 +230,10 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
     signal, effort, serviceTier, plan: access.plan, lateCount,
     // The original CLI may finish its own validated network retry. Once
     // detached, the plugin must never start an empty-input continuation.
-    mayContinue: mayContinue && (source => (!readerTimedOut || source === 'cli') && mayContinue()),
+    mayContinue: mayContinue && (source => (source === 'cli' || (!ranTool && !readerTimedOut)) && mayContinue(source)),
+    // A terminal item list may be the only evidence of an action. Protect
+    // the input without constructing or executing a tool receipt from it.
+    onToolActivity: () => { ranTool = true },
     notify: onEvent, onRetry: () => progress('retry'),
     async respond(method, params) {
       const item = items.get(params.itemId)

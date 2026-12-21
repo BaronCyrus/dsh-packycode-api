@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.12
+
+- Report a sanitized failure category after Codex tool use, including the native error code, HTTP status and gateway request ID when available ([#14](https://github.com/BaronCyrus/dsh-packycode-api/issues/14)). Diagnostics also show whether the thread was retained and whether any tool or approval was pending.
+- Prevent automatic replay after tool use, including read-only commands. A failed native turn cannot trigger an empty-input continuation. The plugin stops ambiguous stream retries and adds error details after retry and key selection decisions.
+- Retain a safe, live thread for an explicit follow-up. If DSH compacted the initiating message, the plugin verifies the checkpoint and tool receipt before passing only the new input.
+
 ## 1.8.11
 
 - Show stored keys as soon as DSH returns their status. A slow or failed balance read no longer blocks editing keys, changing preferences or refreshing the list ([#13](https://github.com/BaronCyrus/dsh-packycode-api/issues/13)).
