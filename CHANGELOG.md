@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.13
+
+- Restore **Create image** for GPT-6.2 Sol and GPT-6.3 Astra chats on the Codex CLI route. When DSH offers `packycode_image_generate`, Codex can request it through the app-server. DSH runs the tool with the separate image key and saved preferences, keeps the original PNG and returns a preview.
+- Support edits from uploaded references, previous results and optional PNG masks. DSH checks attachment ownership in the current session. Duplicate calls, invalid references and denied requests cannot trigger a paid retry. Plan mode and background requests keep the tool disabled.
+- Both models generated and edited images in live gateway checks. Sol can receive an HTTP 403 on the text reply after a successful edit. Check the image card before requesting another image to avoid a second charge.
+
 ## 1.8.12
 
 - Report a sanitized failure category after Codex tool use, including the native error code, HTTP status and gateway request ID when available ([#14](https://github.com/BaronCyrus/dsh-packycode-api/issues/14)). Diagnostics also show whether the thread was retained and whether any tool or approval was pending.

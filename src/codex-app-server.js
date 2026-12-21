@@ -269,6 +269,7 @@ export async function openCodexSession(spec, launch = spawn) {
       model, modelProvider: 'packycode', allowProviderModelFallback: false, cwd, ephemeral: true,
       sandbox, approvalPolicy: 'on-request', approvalsReviewer: 'user', serviceTier,
       config: { model_reasoning_effort: effort },
+      ...(tools && spec.imageTool ? { dynamicTools: [spec.imageTool] } : {}),
     })
     threadId = response.thread?.id
     if (!threadId || response.thread.ephemeral !== true || response.model !== model || response.modelProvider !== 'packycode'

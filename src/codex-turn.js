@@ -1,7 +1,11 @@
 /** One live Codex turn can span several DSH steps when native tools are shown. */
+import { randomUUID } from 'node:crypto'
 import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
 import { codexActivity, isCodexAction } from './codex-tool-presentation.js'
-import { CODEX_TOOL } from './codex-agent.js'
+import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
+import { codexImageResult, imageFailure } from './codex-images.js'
+import { IMAGE_TOOL_NAME } from './images.js'
+import { waitForSharedRequest } from './request.js'
 
 const count = n => Number.isSafeInteger(n) && n >= 0
 const PROGRESS_INTERVAL_MS = 10_000
@@ -138,10 +142,12 @@ export function codexOutput(stream, model, apiKey) {
 }
 
 /** Only receive events for the already verified thread and turn. Never stream private reasoning. */
-export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose, meter, lateCount, mayContinue }) {
+export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose, meter, lateCount, mayContinue, imageTool }) {
   const items = new Map()
   const streamed = new Set()
   const receipts = new Set()
+  const imageCalls = new Set()
+  let pendingImage, imageFailed = false
   const clean = text => redactSecrets(text, [apiKey])
   const queue = []
   let bytes = 0, wake, ranTool = false, completedAction = false, plan, prompts = 0
@@ -241,6 +247,16 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
       if (raw !== clean(raw)) return
       prompts++
       try {
+        if (method === 'item/tool/call') {
+          if (!imageTool || params.tool !== IMAGE_TOOL_NAME || params.namespace != null || signal.aborted
+            || typeof params.callId !== 'string' || !params.callId || imageCalls.has(params.callId)) return
+          imageCalls.add(params.callId)
+          // Pause this RPC for an ordinary DSH tool step. Never initiate a
+          // paid operation from an item notification or a replayed call.
+          const wait = Promise.withResolvers()
+          emit({ type: 'image', args: params.arguments, resolve: wait.resolve })
+          return await waitForSharedRequest(wait.promise, signal)
+        }
         const answer = await access.respond?.(method, params, signal, item)
         if (answer?.decision === 'accept' || Object.keys(answer?.permissions ?? {}).length) ranTool = true
         return answer
@@ -251,13 +267,23 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
     wakeForSteering: notify,
     detachReader() { readerTimedOut = true; notify() },
     get ranTool() { return ranTool },
-    get pendingAction() { return [...items.values()].some(item => isCodexAction(item.type)) },
+    get pendingAction() { return !!pendingImage || [...items.values()].some(item => isCodexAction(item.type)) },
     get awaitingDecision() { return prompts > 0 },
     get lastActivity() { return lastActivity },
     get nativeIdleMs() { return lastActivityAt === undefined ? undefined : Math.max(0, Date.now() - lastActivityAt) },
     get completedAction() { return completedAction },
     get toolCount() { return receipts.size },
-    async deliver(output, stepSignal) {
+    get waitingForImage() { return !!pendingImage },
+    finishImage(receipt, context) {
+      if (receipt.source.callId !== pendingImage.id) throw new Error('Mismatched Codex image result.')
+      const result = codexImageResult(receipt, context)
+      if (result.success) completedAction = true
+      else imageFailed = true
+      pendingImage.resolve(result)
+      pendingImage = undefined
+      return result.success
+    },
+    async deliver(output, stepSignal, images) {
       for (;;) {
         signal.throwIfAborted()
         stepSignal?.throwIfAborted()
@@ -268,6 +294,21 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
         if (event.type === 'usage') {
           output.usage(event.sample)
           continue
+        }
+        if (event.type === 'image') {
+          const args = !imageFailed && images.resolve(event.args, imageTool.inputSchema)
+          if (!args) {
+            event.resolve(imageFailure(!imageFailed))
+            imageFailed = true
+            continue
+          }
+          const id = CODEX_CALL_PREFIX + randomUUID()
+          pendingImage = { id, resolve: event.resolve }
+          ranTool = true
+          receipts.add(id)
+          activity('receipt')
+          lastProgress = Date.now()
+          return { ticket: { id, name: IMAGE_TOOL_NAME, args } }
         }
         if (event.type === 'receipt') {
           lastProgress = Date.now()

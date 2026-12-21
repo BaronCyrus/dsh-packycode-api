@@ -21,6 +21,7 @@ import {
 } from './failures.js'
 import { GPT_TITLE, isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { gptContextLimit } from './gpt-settings.js'
+import { IMAGE_TOOL_NAME } from './images.js'
 import { createPackyCodeProvider, guardKeyRotation } from './provider.js'
 import { currentRequest, withRequestContext } from './request-context.js'
 import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, readRouteSettings } from './route-settings.js'
@@ -344,6 +345,9 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
         messages: options.messages, reasoningEffort: options.reasoningEffort,
         hasTools: Array.isArray(options.tools) && options.tools.length > 0,
         codexTool: options.tools?.some(tool => tool.name === CODEX_TOOL),
+        // pi-ai 1.x folds tools into system messages. Keep only this step's
+        // image schema before that conversion, never the DSH system prompt.
+        imageParameters: options.tools?.find(tool => tool.name === IMAGE_TOOL_NAME && !tool.deferLoading)?.parameters,
         exitPlanTool: options.tools?.some(tool => tool.name === 'exit_plan_mode'),
       } : {}),
       ...(options.purpose === undefined ? {} : { purpose: options.purpose }),

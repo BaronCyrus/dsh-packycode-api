@@ -10,8 +10,10 @@ import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
 import { locateCodex, MAX_CODEX_STREAM_RETRIES, openCodexSession } from './codex-app-server.js'
 import { codexFailureFacts, codexFailureReason } from './codex-recovery.js'
 import { codexCauseMessage } from './codex-failure-copy.js'
+import { codexImageReferences, codexImageTool } from './codex-images.js'
 import { codexOutput, createCodexUsageMeter, startCodexTurn } from './codex-turn.js'
 import { PROVIDER } from './constants.js'
+import { IMAGE_TOOL_NAME } from './images.js'
 import { currentRequest } from './request-context.js'
 
 const EXPIRED = 'Codex CLI 上一项操作已结束或会话设置已更改。请检查工作区后发送新消息。 / The pending Codex step expired. Check the workspace and send a new message.'
@@ -210,14 +212,16 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     const policy = id ? access(request) : {}
     const streamRetries = id && !policy.plan ? Math.min(request.codexRetries ?? MAX_CODEX_STREAM_RETRIES, MAX_CODEX_STREAM_RETRIES) : 0
     const tools = !!(id && request.hasTools && policy.respond && request.cwd && isAbsolute(request.cwd))
+    const imageTool = tools && !policy.plan ? codexImageTool(request.imageParameters) : undefined
+    const images = imageTool ? codexImageReferences(request.messages) : undefined
     const sandbox = tools ? policy.sandbox : 'read-only'
     const effort = effortFor(options, request)
     const serviceTier = !request.purpose && options.serviceTier === 'priority' ? 'priority' : 'default'
     const review = request.purpose === 'auto-review'
     // Receipts are intermediate DSH steps inside one native turn. Codex
     // already has their commands, outputs and the subsequent final answer.
-    const messages = request.messages.filter(m => m.role !== 'assistant'
-      || !m.content.some(b => b.type === 'tool-call' && b.name === CODEX_TOOL && b.id?.startsWith(CODEX_CALL_PREFIX)))
+    const messages = (images?.messages ?? request.messages).filter(m => m.role !== 'assistant'
+      || !m.content.some(b => b.type === 'tool-call' && (b.name === CODEX_TOOL || b.name === IMAGE_TOOL_NAME) && b.id?.startsWith(CODEX_CALL_PREFIX)))
       // A DSH continuation is an explicit, identified empty user message.
       // Preserve its id so it cannot be confused with replaying an old step.
       .map(m => id && retry(m) ? { ...m, source: { kind: 'user' }, content: [{ type: 'text', text: RESUME }] } : m)
@@ -230,7 +234,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     const groups = (groupsFor?.(apiKey) ?? []).filter(group => group === 'codex' || group === 'codex-sale').sort()
     const owner = JSON.stringify([createHash('sha256').update(apiKey).digest('hex'), model.id, tools ? request.cwd : undefined])
     const identity = JSON.stringify([
-      owner, groups, tools, sandbox, policy.plan, policy.preset, policy.policy,
+      owner, groups, tools, sandbox, policy.plan, policy.preset, policy.policy, !!imageTool,
     ])
     let entry = id ? sessions.get(id) : undefined
     if (entry?.busy) throw new Error('This Codex session is already busy.')
@@ -312,6 +316,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     const blocks = additions ? additions.flatMap(m => m.blocks) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {
+      if (images?.generated.length) blocks.unshift({ type: 'text', text: 'Previous PackyCode image handles, oldest first: ' + images.generated.join(', ') })
       if (live.size >= 8) {
         const unused = [...live].find(item => !item.busy && !item.turn)
         if (!unused) throw new Error('All Codex CLI sessions are in use.')
@@ -383,7 +388,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         startup.throwIfAborted()
         entry.opening = open({
           binary: located?.path ?? located, apiKey, model: model.id, contextWindow: model.contextWindow, effort,
-          streamRetries,
+          streamRetries, imageTool,
           serviceTier, cwd: tools ? request.cwd : undefined, tools, sandbox, signal: startup, ...observers(entry),
         }, launch)
         entry.cli = await entry.opening
@@ -397,7 +402,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         output.delta('text', idle.partial.text)
       }
       const start = (input, lateCount) => startCodexTurn({
-        cli: entry.cli, blocks: input, access: policy, signal, apiKey, lateCount,
+        cli: entry.cli, blocks: input, access: policy, signal, apiKey, lateCount, imageTool,
         mayContinue: id && entry.streamRetries > 0 && (source => {
           if (source === 'continuation' && entry.hadReceipt) return false
           if (signal.aborted || entry.revision !== revision?.()) return false
@@ -416,6 +421,9 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       } else {
         entry.waitingForInput = false
         entry.ticket = undefined
+        // additionalInput already matched this DSH result to the pending
+        // ticket. Complete the original app-server request exactly once.
+        if (entry.turn.waitingForImage) entry.receiptSucceeded = entry.turn.finishImage(receipt, context)
         if (blocks.length) {
           // A completed turn may still have buffered tool receipts. Drain
           // those before sending late input once on the same native thread.
@@ -430,7 +438,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
       }
       let delivered
       for (;;) {
-        delivered = await entry.turn.deliver(output, options.signal)
+        delivered = await entry.turn.deliver(output, options.signal, images)
         if (delivered.ticket) {
           entry.ticket = delivered.ticket.id
           entry.receiptSucceeded = delivered.succeeded
