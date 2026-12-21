@@ -831,15 +831,18 @@ for (const linked of [false, true]) test('a finished native reply after Write is
   const action = await step(messages)
   messages.push(replay(action), ...await runTools(action))
   const { sessionId } = (await log()).find(e => e.kind === 'start')
-  const history = [
-    { role: 'user', content: 'write the note' },
-    { role: 'assistant', content: [write] },
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: write.id, content: 'File created successfully at: note.txt' }] },
-    { role: 'assistant', content: 'saved' },
-  ]
-  // The native process has already persisted the reply before DSH's next step.
-  const transcript = buildTranscript(history, { cwd: workspace, model: 'claude-sonnet-5-5', sessionId })
-  await writeFile(join(dir, 'home', 'projects', 'dsh-packycode', sessionId + '.jsonl'), transcript)
+  // runTools ends at the tool receipt. Wait for the fake CLI's subsequent
+  // reply before adding native transcript metadata to the same file.
+  const file = join(dir, 'home', 'projects', 'dsh-packycode', sessionId + '.jsonl')
+  const history = await t.waitFor(async () => {
+    const lines = (await readFile(file, 'utf8')).split('\n')
+    assert.equal(lines.pop(), '')
+    const recorded = lines.map(line => JSON.parse(line).message)
+    assert.deepEqual(recorded.map(m => m.role), ['user', 'assistant', 'user', 'assistant'])
+    assert.deepEqual(recorded.at(-1).content, [{ type: 'text', text: 'saved' }])
+    return recorded
+  }, { timeout: 5000 })
+  await writeFile(file, buildTranscript(history, { cwd: workspace, model: 'claude-sonnet-5-5', sessionId }))
   useKey(OTHER_KEY)
   const recovered = await step(messages)
   assert.equal(recovered.finish.kind, 'stop')
