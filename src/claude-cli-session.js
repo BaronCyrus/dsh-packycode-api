@@ -304,6 +304,12 @@ export async function startClaudeCliSession({
 
   const dispose = (reason = 'closed') => {
     if (disposing !== undefined) return disposing
+    // message_stop ends the DSH step. Claude Code can still be writing its
+    // transcript before result. Give an idle CLI EOF to finish that write,
+    // but terminate active work and permission waits immediately.
+    const drain = state === 'idle' && !interrupting && !oneShot
+    const stopped = Promise.withResolvers()
+    disposing = stopped.promise
     state = 'closed'
     if (compaction === 'running') compaction = 'interrupted'
     clearTimeout(startupTimer)
@@ -317,13 +323,17 @@ export async function startClaudeCliSession({
     // An unexpected end reaches a waiting step as a transport failure DSH retries.
     failStep(gone)
     if (child !== undefined && child.exitCode === null && child.signalCode === null) {
-      try { child.stdin?.end?.() } catch { /* already closed */ }
-      try { child.kill('SIGTERM') } catch { /* already gone */ }
-      const timer = setTimeout(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } }, KILL_GRACE_MS)
+      const timer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* already gone */ }
+        stopped.resolve()
+      }, KILL_GRACE_MS)
       timer.unref?.()
-      child.once?.('close', () => clearTimeout(timer))
-    }
-    disposing = Promise.resolve()
+      child.once('close', () => { clearTimeout(timer); stopped.resolve() })
+      try { child.stdin?.end?.() } catch { /* already closed */ }
+      if (!drain) {
+        try { child.kill('SIGTERM') } catch { /* already gone */ }
+      }
+    } else stopped.resolve()
     return disposing
   }
 
@@ -473,6 +483,7 @@ export async function startClaudeCliSession({
   }
 
   const onLine = line => {
+    if (disposed()) return
     let message
     try { message = JSON.parse(line) } catch { return }
     if (message === null || typeof message !== 'object') return

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.15
+
+- Fix a race that could leave the last assistant reply out of a resumed Claude Code session. After a reply finishes, the plugin gives the idle CLI up to three seconds to finish writing its transcript and exit. A replacement process for that session waits for shutdown before resuming.
+- Keep cancellation and permission handling responsive. Active work and pending tool calls still receive an immediate termination signal. Regression tests cover shutdown, process replacement and a CLI that does not exit on its own.
+
 ## 1.8.14
 
 - Let Codex CLI retry a text reply after a successful image generation or edit when the gateway intermittently asks for the standard Codex client (HTTP 403). DSH and the CLI must both confirm the same image call. The retry stays in the original turn and does not resubmit the paid image request.

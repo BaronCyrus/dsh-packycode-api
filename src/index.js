@@ -290,7 +290,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     nestedPermission: (key, request) => agentBridge.nestedPermission(key, request),
     logger: ctx.logger,
   })
-  ctx.effect(() => () => { void cliTransport.close() }, 'packycode-api: Claude Code CLI processes')
+  ctx.effect(() => () => cliTransport.close(), 'packycode-api: Claude Code CLI processes')
   /**
    * A DSH service as an agent sees it. On the Web surface an agent's plan
    * mode, like every row its preset owns, lives in the preset's isolated

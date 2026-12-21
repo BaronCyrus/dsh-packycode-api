@@ -314,11 +314,14 @@ export function createClaudeCliTransport({
 } = {}) {
   if (typeof binary !== 'function') throw new Error('the Claude Code CLI transport needs a binary resolver')
   const live = new Map()
+  // Evictions can start in the idle sweep or while opening another session.
+  // Only a replacement for the same session needs to wait for its writer.
+  const retiring = new Map()
   /** One-shot processes in flight; they end themselves, unless the plugin unloads first. */
   const oneShots = new Set()
   const remembered = createSessionStore(join(configDir, 'dsh-sessions.json'))
   const store = join(configDir, 'projects', CLI_PROJECT_DIR_NAME)
-  let closed = false
+  let shutdown
   let opened = 0
   let continued = 0
   let resumed = 0
@@ -342,7 +345,9 @@ export function createClaudeCliTransport({
     // the next request still resumes this CLI session.
     const partial = entry.session.partial
     if (partial?.text) remembered.update(key, { partial: partial.text, partialHistory: partial.history })
-    void entry.session.dispose(reason)
+    const stopped = entry.session.dispose(reason)
+    retiring.set(key, stopped)
+    void stopped.then(() => { if (retiring.get(key) === stopped) retiring.delete(key) })
   }
   const sweep = setInterval(() => {
     for (const session of oneShots) if (session.closed) oneShots.delete(session)
@@ -470,7 +475,7 @@ export function createClaudeCliTransport({
    * @returns the HTTP response of the request.
    */
   const send = async (input, init, meta) => {
-    if (closed) throw new Error('the Claude Code CLI transport is closed')
+    if (shutdown) throw new Error('the Claude Code CLI transport is closed')
     const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
     const baseUrl = baseUrlOf(input)
     // DSH sends a title's input under a source of its own, not `user`, but it
@@ -508,6 +513,11 @@ export function createClaudeCliTransport({
         }
       }
       if (entry !== undefined) evict(key, 'superseded')
+      if (retiring.has(key)) {
+        await retiring.get(key)
+        init?.signal?.throwIfAborted()
+        if (shutdown) throw new Error('the Claude Code CLI transport is closed')
+      }
       const workspaceHash = createHash('sha256').update(cwd).digest('hex')
       const start = await prepareStart(key, request, { ...context, workspaceHash })
       if (start.moved) return errorResponse(400, `${CLI_STARTUP_FAILED} workspace-changed`, CLI_STARTUP_FAILED)
@@ -566,13 +576,14 @@ export function createClaudeCliTransport({
     /** Counters for diagnostics; never message content. */
     stats: () => ({ live: [...live.values()].filter(entry => !entry.session.closed).length, opened, continued, resumed, rebuilt }),
     /** Stop every process; the plugin is unloading. */
-    async close() {
-      closed = true
+    close() {
+      if (shutdown) return shutdown
       clearInterval(sweep)
       const sessions = [...[...live.values()].map(entry => entry.session), ...oneShots]
       live.clear()
       oneShots.clear()
-      await Promise.allSettled(sessions.map(session => session.dispose('plugin unloaded')))
+      shutdown = Promise.allSettled([...retiring.values(), ...sessions.map(session => session.dispose('plugin unloaded'))]).then(() => {})
+      return shutdown
     },
   })
 }

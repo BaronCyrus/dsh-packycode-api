@@ -180,6 +180,9 @@ async function request(trigger, input) {
   const stop = reply.stop ?? (uses.length > 0 ? 'tool_use' : 'end_turn')
   streamEvent({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 5 } })
   streamEvent({ type: 'message_stop' })
+  // Force the restart race without relying on scheduler timing. The stream
+  // has ended, but the CLI still has to persist the reply before exiting.
+  if (reply.recordOnEof && !process.stdin.readableEnded) await new Promise(resolve => process.stdin.once('end', resolve))
   record({ type: 'assistant', message: { role: 'assistant', content: blocks.map(block => (block.type === 'tool_use' ? { type: 'tool_use', id: block.id, name: block.name, input: block.input } : block)) } })
   if (stop !== 'tool_use') {
     out({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: sessionId })

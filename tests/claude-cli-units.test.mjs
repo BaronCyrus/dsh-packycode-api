@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 
 import { answersFor, approvalReason, presentClaudeCall, presentClaudeResult, questionsFor, refusalMessage } from '../src/claude-agent-tools.js'
-import { buildCliArgs, buildCliEnvironment, cliErrorMessage, MIRROR_TOOL, PLAN_TOOL, responseFingerprint, toolResultText } from '../src/claude-cli-session.js'
+import { buildCliArgs, buildCliEnvironment, cliErrorMessage, MIRROR_TOOL, PLAN_TOOL, responseFingerprint, startClaudeCliSession, toolResultText } from '../src/claude-cli-session.js'
 import { baseUrlOf, compactionSummary, describeRequest, dshSystemText, messageFingerprint, planAnswer, planContinuation, splitAtLastAnswer, titlePrompt } from '../src/claude-cli-transport.js'
 import { claudePermissionMode } from '../src/claude-permission-mode.js'
 import { appliedClaudePatch, claudePatchDiffs } from '../src/claude-file-diff.js'
@@ -87,6 +89,36 @@ test('CLI arguments and environment: Claude Code\'s own prompt and tools, permis
   assert.equal(cliErrorMessage('Failed to authenticate. API Error: 403 客户端存在异常'), '客户端存在异常')
   assert.equal(cliErrorMessage('API Error: Request rejected (429) · concurrency_queue_full'), 'concurrency_queue_full')
   assert.equal(cliErrorMessage('plain'), 'plain')
+})
+
+for (const pending of [false, true]) test('CLI shutdown is bounded and ' + (pending ? 'stops tool work immediately' : 'lets a finished reply flush first'), async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const signals = []
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), exitCode: null, signalCode: null,
+    kill: signal => signals.push(signal),
+  })
+  const session = await startClaudeCliSession({
+    binary: async () => '/fixture/claude', configDir: '/fixture/home', cwd: '/fixture/work',
+    baseUrl: 'https://fixture.invalid', model: 'claude-sonnet-5-5', apiKey: 'fixture', parentEnv: {},
+    spawnImpl: () => child,
+  })
+  const response = session.respond({ kind: 'turn', content: [{ type: 'text', text: 'test' }] })
+  const send = event => child.stdout.write(JSON.stringify({ type: 'stream_event', event }) + '\n')
+  send({ type: 'message_start' })
+  if (pending) send({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call', name: 'Write' } })
+  send({ type: 'message_delta', delta: { stop_reason: pending ? 'tool_use' : 'end_turn' } })
+  send({ type: 'message_stop' })
+  await (await response).text()
+  assert.equal(session.state, pending ? 'awaiting-tools' : 'idle')
+  const stopped = session.dispose()
+  assert.equal(session.dispose(), stopped)
+  assert.equal(child.stdin.writableEnded, true)
+  assert.deepEqual(signals, pending ? ['SIGTERM'] : [])
+  if (pending) child.emit('close', null, 'SIGTERM')
+  t.mock.timers.tick(3000)
+  await stopped
+  assert.deepEqual(signals, pending ? ['SIGTERM'] : ['SIGKILL'])
 })
 
 test('the cc conversation opts in to native task tools on newer Claude models and keeps one-shot calls tool-less', () => {

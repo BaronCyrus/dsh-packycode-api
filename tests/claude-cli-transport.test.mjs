@@ -72,8 +72,11 @@ async function harness(t, script, { env = {}, binary, version = () => '2.1.295',
     version,
     startupTimeoutMs, platform,
     spawnImpl: (command, args, options) => {
-      spawned.push({ command, args, options })
-      return spawn(process.execPath, [FAKE_CLI, ...args], options)
+      const start = { command, args, options }
+      spawned.push(start)
+      const child = spawn(process.execPath, [FAKE_CLI, ...args], options)
+      child.once('close', (code, signal) => { start.exit = { code, signal } })
+      return child
     },
     parentEnv: { PATH: process.env.PATH, FAKE_CLAUDE_DIR: dir, ANTHROPIC_API_KEY: 'sk-ambient-must-not-leak', ANTHROPIC_MODEL: 'claude-wrong', CLAUDE_CODE_USE_BEDROCK: '1', ...env },
     nestedPermission: (key, request) => bridge.nestedPermission(key, request),
@@ -483,7 +486,7 @@ test('a user note beside DSH\'s tool results stops the request Claude Code alrea
 
 test('a new process resumes the same Claude Code session by id; a history it does not hold starts one from DSH\'s', async t => {
   const first = await harness(t, [
-    { blocks: [{ type: 'text', text: '记住了 TEAL。' }] },
+    { blocks: [{ type: 'text', text: '记住了 TEAL。' }], recordOnEof: true },
     { blocks: [{ type: 'text', text: '是 TEAL。' }] },
     { blocks: [{ type: 'text', text: '改成 PLUM 了。' }] },
   ])
@@ -491,6 +494,7 @@ test('a new process resumes the same Claude Code session by id; a history it doe
   await first.converse(messages)
   // DSH restarts: a new transport over the same CLI home.
   await first.transport.close()
+  assert.deepEqual(first.spawned[0].exit, { code: 0, signal: null })
   // A v1.4.14 record carries the reply fingerprint only. The first matching
   // continuation upgrades it without throwing away the native CLI session.
   const storePath = join(first.dir, 'home', 'dsh-sessions.json')
@@ -538,6 +542,25 @@ test('a new process resumes the same Claude Code session by id; a history it doe
   assert.deepEqual(starts[2].transcript.map(entry => entry.message.content), [[{ type: 'text', text: '记住 PLUM' }], [{ type: 'text', text: '记住了 PLUM。' }]])
   assert.deepEqual(again.stats().resumed, 1)
   assert.deepEqual(again.stats().rebuilt, 1)
+})
+
+test('replacing a Claude process waits for the completed reply before resuming its transcript', async t => {
+  const { converse, useKey, spawned, log, transport } = await harness(t, [
+    { blocks: [{ type: 'text', text: 'saved' }], recordOnEof: true },
+    { blocks: [{ type: 'text', text: 'continued' }] },
+  ])
+  const messages = [user('remember this')]
+  await converse(messages)
+  useKey(OTHER_KEY)
+  messages.push(user('continue'))
+  const [reply] = await converse(messages)
+  assert.equal(text(reply), 'continued')
+  assert.deepEqual(spawned[0].exit, { code: 0, signal: null })
+  const starts = (await log()).filter(e => e.kind === 'start')
+  assert.equal(starts[1].sessionId, starts[0].sessionId)
+  assert.deepEqual(starts[1].transcript.map(row => row.type), ['user', 'assistant'])
+  assert.equal(starts[1].transcript[1].message.content[0].text, 'saved')
+  assert.equal(transport.stats().resumed, 1)
 })
 
 test('session titles run in a one-shot process with no tools on what DSH asks to name, and DSH\'s compaction is answered without one', async t => {
