@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createDeltaRedactor, redactSecrets } from './secret-redactor.js'
 import { codexActivity, isCodexAction } from './codex-tool-presentation.js'
 import { CODEX_CALL_PREFIX, CODEX_TOOL } from './codex-agent.js'
-import { codexImageResult, imageFailure } from './codex-images.js'
+import { codexImageResult, imageFailure, isCodexImageCall } from './codex-images.js'
 import { IMAGE_TOOL_NAME } from './images.js'
 import { waitForSharedRequest } from './request.js'
 
@@ -147,7 +147,7 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
   const streamed = new Set()
   const receipts = new Set()
   const imageCalls = new Set()
-  let pendingImage, imageFailed = false
+  let pendingImage, imageFailed = false, imageSaved = false
   const clean = text => redactSecrets(text, [apiKey])
   const queue = []
   let bytes = 0, wake, ranTool = false, completedAction = false, plan, prompts = 0
@@ -248,7 +248,7 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
       prompts++
       try {
         if (method === 'item/tool/call') {
-          if (!imageTool || params.tool !== IMAGE_TOOL_NAME || params.namespace != null || signal.aborted
+          if (!isCodexImageCall(imageTool, params) || signal.aborted
             || typeof params.callId !== 'string' || !params.callId || imageCalls.has(params.callId)) return
           imageCalls.add(params.callId)
           // Pause this RPC for an ordinary DSH tool step. Never initiate a
@@ -273,12 +273,15 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
     get nativeIdleMs() { return lastActivityAt === undefined ? undefined : Math.max(0, Date.now() - lastActivityAt) },
     get completedAction() { return completedAction },
     get toolCount() { return receipts.size },
+    get imageSaved() { return imageSaved },
     get waitingForImage() { return !!pendingImage },
     finishImage(receipt, context) {
       if (receipt.source.callId !== pendingImage.id) throw new Error('Mismatched Codex image result.')
       const result = codexImageResult(receipt, context)
-      if (result.success) completedAction = true
-      else imageFailed = true
+      if (result.success) {
+        completedAction = true
+        imageSaved = true
+      } else imageFailed = true
       pendingImage.resolve(result)
       pendingImage = undefined
       return result.success

@@ -182,13 +182,14 @@ export async function openCodexSession(spec, launch = spawn) {
     if (id !== undefined) {
       const decline = () => send({ id, error: { code: -32601, message: 'Unsupported or inactive Codex request.' } })
       if (!tools || !matches) return decline()
-      // A question or permission decision must never be replayed.
-      turn.progress.block()
+      const confirmImage = turn.progress.beginRequest(method, params)
       const data = JSON.stringify(params)
       const clean = redactSecrets(data, [apiKey])
       if (data !== clean) return decline()
+      if (confirmImage) spec.observeRecovery?.()
       void Promise.resolve().then(() => turn.respond(method, params)).then(answer => {
         if (active !== turn || turn.signal.aborted || answer === undefined) return decline()
+        confirmImage?.(answer)
         send({ id, result: answer })
       }).catch(decline)
       return

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.14
+
+- Let Codex CLI retry a text reply after a successful image generation or edit when the gateway intermittently asks for the standard Codex client (HTTP 403). DSH and the CLI must both confirm the same image call. The retry stays in the original turn and does not resubmit the paid image request.
+- Keep automatic recovery off for unconfirmed or rejected image calls, partial replies and unrelated denials. If a 403 persists after DSH saves an image, the error directs the user to the image card to help avoid a second charge.
+
 ## 1.8.13
 
 - Restore **Create image** for GPT-6.2 Sol and GPT-6.3 Astra chats on the Codex CLI route. When DSH offers `packycode_image_generate`, Codex can request it through the app-server. DSH runs the tool with the separate image key and saved preferences, keeps the original PNG and returns a preview.

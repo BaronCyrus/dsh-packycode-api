@@ -1,5 +1,6 @@
 /** Evidence scoped to one Codex prompt. No prompts, tool output or native IDs enter diagnostics. */
 import { randomUUID } from 'node:crypto'
+import { isCodexImageCall } from './codex-images.js'
 import { isCodexAction } from './codex-tool-presentation.js'
 import {
   classifyClientPolicy, classifyCoverage, classifyGatewayFailure, classifyTestMessagePolicy,
@@ -127,15 +128,16 @@ export function allowNativeRetry(error, key, facts, progress) {
 
 /** Register before the RPC write. A steer response confirms admission only.
  * Both item notifications may echo the same input, including before the RPC response. */
-export function codexProgress({ observeSteering }, lateCount) {
+export function codexProgress({ observeSteering, imageTool }, lateCount) {
   const clientUserMessageId = randomUUID()
   const pending = new Map()
   const running = new Set()
+  const images = new Map()
   let recorded = false, confirmed = 0
   let blocked = false, sawReply = false, sawTool = false
   // Only an explicit standard-client refusal can retry the same request
   // after a tool. On an ambiguous stream failure even a read can run twice.
-  const settled = () => recorded && !blocked && !pending.size && !running.size
+  const settled = () => recorded && !blocked && !pending.size && !running.size && !images.size
   if (lateCount) pending.set(clientUserMessageId, lateCount)
   function report(ended = false) {
     const submitted = confirmed + [...pending.values()].reduce((n, count) => n + count, 0)
@@ -153,6 +155,16 @@ export function codexProgress({ observeSteering }, lateCount) {
         confirmed += count
         report()
       }
+    } else if (value.type === 'dynamicToolCall' && isCodexImageCall(imageTool, value)) {
+      // Only a matching DSH success AND the CLI's acknowledgement settle a
+      // paid call. It remains tool activity for all stream/turn recovery.
+      sawTool = true
+      if (method === 'item/started' && value.id && value.status === 'inProgress' && !images.has(value.id)) {
+        images.set(value.id, 'started')
+      } else if (method === 'item/completed' && images.get(value.id) === 'answered'
+        && value.status === 'completed' && value.success === true) {
+        images.delete(value.id)
+      } else blocked = true
     } else if (isCodexAction(value.type)) {
       sawTool = true
       if (!value.id) { blocked = true; return }
@@ -182,7 +194,20 @@ export function codexProgress({ observeSteering }, lateCount) {
     get sawTool() { return sawTool },
     get canContinue() { return !sawTool && !sawReply && settled() },
     get canRetryRequest() { return settled() },
-    block() { blocked = true },
+    // A question, permission prompt or unknown RPC must never be replayed.
+    // An image request can settle, but cannot clear any other blocker.
+    beginRequest(method, params) {
+      const id = params.callId
+      if (method !== 'item/tool/call' || !isCodexImageCall(imageTool, params) || images.get(id) !== 'started') {
+        blocked = true
+        return
+      }
+      images.set(id, 'requested')
+      return answer => {
+        if (answer.success === true) images.set(id, 'answered')
+        else blocked = true
+      }
+    },
     observe(method, params) {
       if (method === 'item/started' || method === 'item/completed') item(method, params.item)
       if (['item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/fileChange/patchUpdated', 'item/mcpToolCall/progress'].includes(method)) {

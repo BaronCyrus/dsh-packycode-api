@@ -503,7 +503,12 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
             threadRetained: canResume, pendingAction: entry.turn?.pendingAction, awaitingDecision: entry.turn?.awaitingDecision,
             activity: entry.turn?.lastActivity,
           })
-          if (request.codexDelivery) request.codexDelivery.postToolReason = codexCauseMessage(incident, !error?.codexRefusal)
+          if (request.codexDelivery) {
+            const cause = codexCauseMessage(incident, !error?.codexRefusal)
+            request.codexDelivery.postToolReason = incident.status === 403 && entry.turn?.imageSaved
+              ? '图片已保存，请先查看聊天中的图片卡片，避免重复扣费。' + cause + ' · Image saved. Check the card before requesting another'
+              : cause
+          }
         }
       }
       if (canResume) {

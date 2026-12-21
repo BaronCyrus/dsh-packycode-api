@@ -13,6 +13,7 @@ import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
 import { createCodexBridge } from '../src/codex-agent.js'
+import { codexProgress } from '../src/codex-recovery.js'
 import { createCodexTransport } from '../src/codex-transport.js'
 import { imageConversationNode } from '../src/image-conversation.js'
 import { createPackyCodeImageClient, createPackyCodeImageTool, IMAGE_TOOL_NAME } from '../src/images.js'
@@ -32,7 +33,7 @@ function peer(state) {
     kill() { this.stdout.end(); queueMicrotask(() => this.emit('close')) },
   })
   const threadId = randomUUID()
-  const send = frame => child.stdout.write(JSON.stringify(frame) + '\n')
+  const send = frame => child.stdout.writable && child.stdout.write(JSON.stringify(frame) + '\n')
   const pending = new Map()
   child.stdin.on('data', line => {
     const { method, id, result, params } = JSON.parse(line)
@@ -45,6 +46,7 @@ function peer(state) {
       const turnId = randomUUID()
       send({ id, result: { turn: { id: turnId } } })
       const event = (method, fields) => send({ method, params: { threadId, turnId, ...fields } })
+      event('item/completed', { item: { type: 'userMessage', clientId: params.clientUserMessageId } })
       const call = (args, extra) => {
         const id = randomUUID()
         const wait = Promise.withResolvers()
@@ -53,11 +55,11 @@ function peer(state) {
         pending.set(id, wait.resolve)
         send({ method: 'item/tool/call', id, params: { threadId, turnId, tool: item.tool, callId: id, namespace: null, arguments: args, ...extra } })
         return wait.promise.then(response => {
-          event('item/completed', { item: { ...item, status: response?.success ? 'completed' : 'failed', ...response } })
+          event('item/completed', { item: { ...item, status: response?.success ? 'completed' : 'failed', ...response, ...state.completion } })
           return response
         })
       }
-      void state.run(call, params.input).then(() => {
+      void state.run(call, params.input, event).then(() => {
         event('item/completed', { item: { type: 'agentMessage', id: 'reply', text: 'finished' } })
         event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       })
@@ -112,6 +114,7 @@ async function setup(t, model = 'gpt-6.2-sol') {
   t.after(async () => { bridge.close(); await codex.close(); await ctx.fiber.dispose(); await rm(cwd, { recursive: true, force: true }) })
   const adapter = createRouteAdapter({
     ring, codex, resolveWorkingDirectory: () => cwd, getGptContextWindow: () => '272k', resolveAttachments: () => attachments,
+    getRouteSettings: () => ({ maxRetries: state.maxRetries }),
     keys: { active: () => ring.activeKey(), idOf: () => 'key', groupsOf: () => state.groups, forRequest: (_, key) => key },
   })
   const prepared = await adapter.prepareCall('packycode', model)
@@ -283,6 +286,91 @@ test('an edit passes the correct separate PNG mask and a stale call cannot chang
   assert.deepEqual(state.replies, [])
   assert.equal(state.requests.length, 1)
 })
+
+const retryNotice = (status = 403, detail = '客户端存在异常，请使用标准 Codex 客户端。禁止二次分发') => ({
+  willRetry: true,
+  error: { message: 'Reconnecting...', additionalDetails: 'unexpected status ' + status + ' ' + detail,
+    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } } },
+})
+
+test('an image stays unsettled until both sides confirm the same call and cannot clear another blocker', () => {
+  const progress = codexProgress({ imageTool: { name: IMAGE_TOOL_NAME } })
+  progress.observe('item/completed', { item: { type: 'userMessage', clientId: progress.clientUserMessageId } })
+  const start = id => {
+    const item = { type: 'dynamicToolCall', id, tool: IMAGE_TOOL_NAME, namespace: null }
+    progress.observe('item/started', { item: { ...item, status: 'inProgress' } })
+    assert.equal(progress.canRetryRequest, false)
+    const confirm = progress.beginRequest('item/tool/call', { tool: IMAGE_TOOL_NAME, callId: id })
+    return () => {
+      confirm({ success: true })
+      assert.equal(progress.canRetryRequest, false)
+      progress.observe('item/completed', { item: { ...item, status: 'completed', success: true } })
+    }
+  }
+  const first = start('first')
+  const second = start('second')
+  first()
+  assert.equal(progress.canRetryRequest, false)
+  second()
+  assert.equal(progress.canRetryRequest, true)
+  assert.equal(progress.canContinue, false)
+  const third = start('third')
+  progress.beginRequest('item/permissions/requestApproval', {})
+  third()
+  assert.equal(progress.canRetryRequest, false)
+})
+
+test('Sol can retry the refused reply after a confirmed edit without a second image request or turn', async t => {
+  const { state, messages, incoming, step, execute, codex, id } = await setup(t)
+  state.run = async (call, input, event) => {
+    const handle = JSON.stringify(input).match(/img_[a-f0-9]+/u)[0]
+    await call({ prompt: 'recolor', operation: 'edit', referenceImages: [handle] })
+    event('error', retryNotice())
+    event('error', retryNotice())
+  }
+  messages.push(user('edit', incoming.block))
+  await execute((await step()).call)
+  const { finish } = await step()
+  assert.equal(finish.kind, 'stop', finish.failure?.message)
+  assert.deepEqual(state.requests.map(r => r.url), ['https://image.invalid/v1/images/edits'])
+  assert.equal(state.inputs.length, 1)
+  assert.equal(state.replies.length, 1)
+  assert.deepEqual(codex.events(id).map(e => [e.status, e.stage, e.retrySource, e.outcome, e.toolCount]), [
+    [403, 'after-tool', 'cli', 'recovered', 1], [403, 'after-tool', 'cli', 'recovered', 1],
+  ])
+})
+
+for (const reason of ['unmatched completion', 'unsuccessful completion', 'DSH denial', 'partial reply',
+  'disabled retries', 'unknown 403', 'plan restriction', 'network failure']) {
+  test('no automatic image or reply retry after ' + reason, async t => {
+    const { state, messages, step, execute, codex, id } = await setup(t)
+    if (reason === 'unmatched completion') state.completion = { id: 'wrong' }
+    if (reason === 'unsuccessful completion') state.completion = { success: false }
+    if (reason === 'disabled retries') state.maxRetries = 0
+    if (reason === 'DSH denial') state.completion = { status: 'completed', success: true }
+    const notice = reason === 'unknown 403' ? retryNotice(403, 'Forbidden')
+      : reason === 'plan restriction' ? retryNotice(403, 'usage_not_included')
+        : reason === 'network failure' ? retryNotice(503, 'Service unavailable') : retryNotice()
+    state.run = async (call, _, event) => {
+      await call({ prompt: 'blue' })
+      if (reason === 'partial reply') event('item/agentMessage/delta', { itemId: 'reply', delta: 'partial' })
+      event('error', notice)
+    }
+    messages.push(user('generate'))
+    const { call } = await step()
+    const denied = reason === 'DSH denial'
+    if (denied) messages.push(createToolResultMessage({ callId: call.id, isError: true, content: [{ type: 'text', text: 'denied' }] }))
+    else await execute(call)
+    const { finish } = await step()
+    assert.equal(finish.failure?.code, 'PI_AI_ERROR')
+    assert.equal(finish.failure.message.includes('图片已保存'), !denied && reason !== 'network failure')
+    assert.equal(codex.events(id).some(e => e.retry), false)
+    assert.equal((await step()).finish.kind, 'error')
+    assert.equal(state.requests.length, denied ? 0 : 1)
+    assert.equal(state.inputs.length, 1)
+    assert.equal(state.replies.length, 1)
+  })
+}
 
 test('ending a turn invalidates an outstanding image RPC and its late result', async t => {
   const { state, messages, step, codex, id, generated } = await setup(t)

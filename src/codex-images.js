@@ -2,6 +2,9 @@
 import { FORWARDED_SOURCES } from './claude-user-text.js'
 import { IMAGE_TOOL_NAME } from './images.js'
 
+export const isCodexImageCall = (tool, call) => tool?.name === IMAGE_TOOL_NAME
+  && call.tool === IMAGE_TOOL_NAME && call.namespace == null
+
 export function codexImageTool(parameters) {
   if (!parameters?.properties) return
   // Share the installed tool's engine/quality choices. Short handles keep
