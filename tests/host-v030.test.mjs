@@ -419,7 +419,7 @@ test(`DSH ${runtimeVersion} excludes local Claude startup failures from its retr
       type: 'invalid_request_error', message: 'dsh_cli_startup_failed resume-tools silent 90 none EACCES running',
     } }, { status: 400 }),
   } })
-  const prepared = await llm.prepareCall({ provider: 'packycode', model: 'claude-sonnet-5-5' })
+  const prepared = await llm.prepareCall({ provider: 'packycode', model: 'claude-sonnet-5-6' })
   const { failure } = await send(prepared)
   assert.equal(failure.code, 'PI_AI_ERROR')
   assert.ok(!prepared.retryPolicy.retryableCodes.includes(failure.code))

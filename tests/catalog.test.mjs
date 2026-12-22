@@ -4,13 +4,15 @@ import test from 'node:test'
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 
 import { PACKYCODE_MODELS, PACKYCODE_MODEL_IDS } from '../src/catalog.js'
+import { CLAUDE_MODEL_IDS } from '../src/claude-models.js'
 import { DEFAULT_API_HOST, DEFAULT_REASONING_LEVEL, PROVIDER } from '../src/constants.js'
 
 const byId = id => PACKYCODE_MODELS.find(model => model.id === id)
 
 test('ships the configured model ids in picker order', () => {
-  assert.deepEqual([...PACKYCODE_MODEL_IDS], ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.3-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+  assert.deepEqual([...PACKYCODE_MODEL_IDS], ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.3-astra', 'grok-4.7', 'hy4', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'])
   for (const model of PACKYCODE_MODELS) assert.equal(model.provider, PROVIDER)
+  assert.deepEqual(PACKYCODE_MODEL_IDS.filter(id => id.startsWith('claude-')), CLAUDE_MODEL_IDS)
 })
 
 test('every current model declares the inputs documented by its vendor', () => {
@@ -44,8 +46,10 @@ test('pins each model to the protocol and base URL the gateway serves', () => {
     assert.equal(model.contextWindow, 1_050_000)
     assert.equal(model.maxTokens, 128_000)
   }
-  // platform.claude.com: Claude Fable 5.2 and every Claude 5.5 model, Haiku included, have a 1M context and 128K output.
-  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
+  // platform.claude.com/docs/en/models/overview
+  assert.equal(byId('claude-opus-5-6').name, 'Claude Opus 5.6')
+  assert.equal(byId('claude-sonnet-5-6').name, 'Claude Sonnet 5.6')
+  for (const id of CLAUDE_MODEL_IDS) {
     assert.equal(byId(id).contextWindow, 1_000_000, id)
     assert.equal(byId(id).maxTokens, 128_000, id)
   }
@@ -76,7 +80,7 @@ test('pins each model to the protocol and base URL the gateway serves', () => {
     assert.equal(model.maxTokens, maxTokens)
   }
   // Anthropic traffic carries no /v1: the Anthropic client appends /v1/messages.
-  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
+  for (const id of CLAUDE_MODEL_IDS) {
     assert.equal(byId(id).api, 'anthropic-messages')
     assert.equal(byId(id).baseUrl, DEFAULT_API_HOST)
   }
@@ -94,7 +98,7 @@ test("offers each vendor's documented effort levels", () => {
   assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-carbon')), ['medium'])
   assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-hydrogen')), ['low', 'medium'])
   assert.deepEqual(getSupportedThinkingLevels(byId('gemini-4-neon')), ['low', 'medium', 'high', 'xhigh'])
-  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
+  for (const id of CLAUDE_MODEL_IDS) {
     assert.deepEqual(getSupportedThinkingLevels(byId(id)), ['low', 'medium', 'high', 'xhigh', 'max'])
   }
 })
@@ -116,8 +120,8 @@ test('declares the wire dialect each protocol needs', () => {
     assert.equal(byId(id).compat, undefined, id)
     assert.equal(byId(id).thinkingLevelMap.off, undefined, id)
   }
-  // Claude Fable 5.2 and the 5.5 models always think adaptively and reject temperature.
-  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
+  // Claude requests use adaptive thinking and omit temperature.
+  for (const id of CLAUDE_MODEL_IDS) {
     assert.equal(byId(id).compat.forceAdaptiveThinking, true)
     assert.equal(byId(id).compat.supportsTemperature, false)
   }

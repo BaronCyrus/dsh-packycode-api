@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.16
+
+- Replace Claude Opus 5.5 and Sonnet 5.5 with Opus 5.6 and Sonnet 5.6. Existing sessions using either older model need a new selection in the model picker. Claude titles still use Haiku 5.5.
+- Use the official Claude Code CLI for live checks when a key belongs to the `cc` group or its groups are unknown. Both 5.6 models passed inventory and image checks through the PackyCode gateway.
+
 ## 1.8.15
 
 - Fix a race that could leave the last assistant reply out of a resumed Claude Code session. After a reply finishes, the plugin gives the idle CLI up to three seconds to finish writing its transcript and exit. A replacement process for that session waits for shutdown before resuming.

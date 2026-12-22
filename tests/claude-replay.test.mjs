@@ -26,7 +26,7 @@ async function run(t, respond, { modelId = 'claude-haiku-5-5', context = { messa
   return { result, requests }
 }
 
-for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-5']) test(`${modelId} repeats an upstream client anomaly once with the same bytes, headers, key and session`, async t => {
+for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-6']) test(`${modelId} repeats an upstream client anomaly once with the same bytes, headers, key and session`, async t => {
   let hooks = 0
   const { result, requests } = await run(t, count => count === 1
     ? new Response(JSON.stringify({ error: { type: 'packy_api_error', message: ANOMALY } }), { status: 403, headers: { 'content-type': 'text/event-stream' } })
@@ -39,7 +39,7 @@ for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-5']) test(`${modelId
   assert.equal(requests[1].headers.authorization, `Bearer ${KEY}`)
 })
 
-for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-5']) test(`${modelId} surfaces a repeated anomaly after exactly one replay`, async t => {
+for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-6']) test(`${modelId} surfaces a repeated anomaly after exactly one replay`, async t => {
   const { result, requests } = await run(t, () => anomaly(), { modelId })
   assert.equal(result.stopReason, 'error')
   assert.equal(requests.length, 2)
@@ -92,13 +92,13 @@ test('a pi-ai 1.x transcript qualifies by the tools its system message declares,
     return replaying('https://cf.api.fan/v1/messages', { method: 'POST', body: '{}' }).then(response => ({ response, requests }))
   }
   const declared = { messages: [{ role: 'system', content: 'DSH instructions', toolsAdded: tools, timestamp: 0 }, user] }
-  for (const [modelId, refusal] of [['claude-haiku-5-5', testMessageRefusal], ['claude-sonnet-5-5', anomaly]]) {
+  for (const [modelId, refusal] of [['claude-haiku-5-5', testMessageRefusal], ['claude-sonnet-5-6', anomaly]]) {
     const { response, requests } = await send(modelId, declared, count => count === 1 ? refusal() : anthropicStream(modelId))
     assert.equal(response.status, 200)
     assert.equal(requests, 2)
   }
   const plain = { messages: [{ role: 'system', content: 'DSH instructions', timestamp: 0 }, user] }
-  const { response, requests } = await send('claude-sonnet-5-5', plain, () => anomaly())
+  const { response, requests } = await send('claude-sonnet-5-6', plain, () => anomaly())
   assert.equal(response.status, 403)
   assert.equal(requests, 1)
 })
@@ -106,12 +106,12 @@ test('a pi-ai 1.x transcript qualifies by the tools its system message declares,
 test('ordinary policy refusals, other models, plain requests and capacity failures are not replayed', async t => {
   const cases = [
     { respond: () => Response.json({ error: { type: 'packy_api_error', message: 'This API endpoint is only accessible via the official Claude CLI' } }, { status: 403 }) },
-    { respond: () => anomaly(), modelId: 'claude-opus-5-5' },
-    { respond: testMessageRefusal, modelId: 'claude-sonnet-5-5' },
-    { respond: () => anomaly(), modelId: 'claude-sonnet-5-5', context: { messages: [user] } },
+    { respond: () => anomaly(), modelId: 'claude-opus-5-6' },
+    { respond: testMessageRefusal, modelId: 'claude-sonnet-5-6' },
+    { respond: () => anomaly(), modelId: 'claude-sonnet-5-6', context: { messages: [user] } },
     { respond: () => anomaly(), context: { messages: [user] } },
     { respond: testMessageRefusal, context: { messages: [user] } },
-    { respond: testMessageRefusal, modelId: 'claude-opus-5-5' },
+    { respond: testMessageRefusal, modelId: 'claude-opus-5-6' },
     { respond: () => Response.json({ error: { type: 'authentication_error', message: TEST_MESSAGE } }, { status: 403 }) },
     { respond: () => Response.json({ error: { message: 'Too many pending requests' } }, { status: 429 }) },
     { respond: () => new Response('not JSON', { status: 403 }) },
@@ -125,7 +125,7 @@ test('ordinary policy refusals, other models, plain requests and capacity failur
   }
 })
 
-for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-5']) test(`${modelId} never replays an HTTP 200 streaming error`, async t => {
+for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-6']) test(`${modelId} never replays an HTTP 200 streaming error`, async t => {
   const { result, requests } = await run(t, () => new Response(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'packy_api_error', message: ANOMALY } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }), { modelId })
   assert.equal(result.stopReason, 'error')
   assert.equal(requests.length, 1)

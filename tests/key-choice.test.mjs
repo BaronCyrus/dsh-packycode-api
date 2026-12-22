@@ -17,7 +17,7 @@ const PRICING = {
   data: [
     { model_name: 'deepseek-flash', enable_groups: ['deepseek-officially'] },
     { model_name: 'gpt-6.2-sol', enable_groups: ['codex', 'codex-sale'] },
-    { model_name: 'claude-opus-5-5', enable_groups: ['cc', 'cc-sale'] },
+    { model_name: 'claude-opus-5-6', enable_groups: ['cc', 'cc-sale'] },
     { model_name: 'claude-haiku-5-5', enable_groups: ['cc', 'cc-sale'] },
   ],
   usable_group: { cc: 'claude code专用' },
@@ -152,17 +152,17 @@ test('a native Claude turn after "use this key" uses that key, otherwise one wit
   await seen.handler('keys/add', { key: KEY_CLAUDE, label: 'claude' })
 
   // Active key without Claude coverage: the native bearer uses the Claude key.
-  const passedOver = await turn(seen.adapter, 'claude-opus-5-5')
+  const passedOver = await turn(seen.adapter, 'claude-opus-5-6')
   assert.equal(passedOver.at(-1).reason.kind, 'stop')
   assert.deepEqual(gateway.chatKeys, [KEY_CLAUDE])
-  const preview = await seen.handler('balance', { model: 'claude-opus-5-5' })
+  const preview = await seen.handler('balance', { model: 'claude-opus-5-6' })
   assert.equal(preview.value.selection.transport, 'http')
   assert.equal(preview.value.selection.groupsKnown, true)
 
   // "Use this key" on the Claude key: the very next run uses it, named plainly.
   const status = await seen.handler('status', {})
   await seen.handler('keys/select', { id: status.value.keys.find(key => key.label === 'claude').id })
-  const selected = await turn(seen.adapter, 'claude-opus-5-5')
+  const selected = await turn(seen.adapter, 'claude-opus-5-6')
   assert.equal(selected.at(-1).reason.kind, 'stop')
 
   assert.deepEqual(gateway.chatKeys, [KEY_CLAUDE, KEY_CLAUDE])

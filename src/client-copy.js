@@ -4,6 +4,7 @@
  * @module dsh-packycode-api/client-copy
  */
 
+import { CLAUDE_MODEL_IDS } from './claude-models.js'
 import { codexCauseLabels } from './codex-failure-copy.js'
 
 export const zh = {
@@ -240,7 +241,7 @@ export const zh = {
   cliPath: '位置',
   cliRecheck: '重新检测',
   cliMissing: '未检测到 Claude Code CLI',
-  cliMissingHint: 'cc 分组的 Key 需要它才能使用 Claude 模型（claude-fable-5-2、claude-opus-5-5、claude-sonnet-5-5、claude-haiku-5-5）。其它分组和其它模型不受影响。',
+  cliMissingHint: `cc 分组的 Key 需要它才能使用 Claude 模型（${CLAUDE_MODEL_IDS.join('、')}）。其它分组和其它模型不受影响。`,
   cliConfiguredMissing: '设置里指定的 CLI 路径不存在：{path}',
   cliBroken: '找到了 CLI，但无法运行',
   cliInstall: '安装 Claude Code CLI',
@@ -678,7 +679,7 @@ export const en = {
   cliPath: 'Location',
   cliRecheck: 'Check again',
   cliMissing: 'Claude Code CLI not found',
-  cliMissingHint: 'Keys in the cc group need it to use the Claude models (claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5). Other groups and models are unaffected.',
+  cliMissingHint: `Keys in the cc group need it to use the Claude models (${CLAUDE_MODEL_IDS.join(', ')}). Other groups and models are unaffected.`,
   cliConfiguredMissing: 'The CLI path set in settings does not exist: {path}',
   cliBroken: 'The CLI was found but could not run',
   cliInstall: 'Install Claude Code CLI',

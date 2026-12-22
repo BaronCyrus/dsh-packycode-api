@@ -6,16 +6,17 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createClaudeCheck } from './claude-check.mjs'
 import { readStoredKey } from './stored-key.mjs'
+import { CLAUDE_HAIKU, CLAUDE_OPUS, CLAUDE_SONNET } from '../src/claude-models.js'
 import { redactSecrets } from '../src/secret-redactor.js'
 import { TEST_MESSAGE_POLICY_CODE } from '../src/failures.js'
 import { CLAUDE_SCENARIO_VERSION } from './claude-scenarios.mjs'
 
 /**
- * The window samples the three 5.5 models: its per-round request budget and
+ * The window samples Opus, Sonnet and Haiku. Its per-round request budget and
  * feature rotation are sized for three. Claude Fable 5.2 is checked with
  * scripts/claude-check.mjs instead.
  */
-const CLAUDE_MODELS = Object.freeze(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+const CLAUDE_MODELS = Object.freeze([CLAUDE_OPUS, CLAUDE_SONNET, CLAUDE_HAIKU])
 
 const INTERVAL_MS = 15 * 60_000
 const FORMAT = 'native-claude-stability/1'
@@ -133,7 +134,7 @@ export async function sampleStability({ statePath, start = false, hours = 6, key
     const extra = { model: CLAUDE_MODELS[Math.floor(slot / 3) % 3], kind: ['tool', 'image', 'title'][slot % 3] }
     // Haiku and Sonnet tool turns can each replay one client anomaly. Reserve
     // their worst-case seven requests without raising the window's budget.
-    const roundBudget = ['claude-haiku-5-5', 'claude-sonnet-5-5'].includes(extra.model) && extra.kind === 'tool' ? 7 : 5
+    const roundBudget = [CLAUDE_HAIKU, CLAUDE_SONNET].includes(extra.model) && extra.kind === 'tool' ? 7 : 5
     if (summarizeStability(state).requests + roundBudget > state.maxRequests) {
       state.status = 'stopped'
       state.stopReason = 'request-budget-reached'

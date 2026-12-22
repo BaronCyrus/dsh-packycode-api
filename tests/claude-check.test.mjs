@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -10,6 +10,39 @@ import { anthropicStream } from './fixtures/anthropic.mjs'
 import { createBusinessScenario } from '../scripts/claude-scenarios.mjs'
 
 const orderAnswer = JSON.stringify({ itemSubtotalCents: 44300, amountDueCents: 43500 })
+
+test('live-check sends cc inventory and vision checks to Claude Code with the selected 5.6 ID', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'packy-live-claude-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const bin = join(dir, '.local', 'bin')
+  await mkdir(bin, { recursive: true })
+  await symlink(fileURLToPath(new URL('./fixtures/fake-claude-agent.mjs', import.meta.url)), join(bin, 'claude'))
+  const record = { kind: 'grant', payload: { activeId: 'fixture', keys: [{ id: 'fixture', key: 'fixture-only' }] } }
+  await writeFile(join(dir, '.credentials.yaml'), JSON.stringify({ records: { 'packycode-api/keys': record } }), { mode: 0o600 })
+  await writeFile(join(dir, 'script.json'), JSON.stringify([
+    { blocks: [{ type: 'text', text: '{"availableUnits":35,"shortageUnits":15}' }] },
+    { blocks: [{ type: 'text', text: '{"color":"red","label":"红色"}' }] },
+  ]))
+  const gateway = join(dir, 'gateway.mjs')
+  await writeFile(gateway, `
+    globalThis.fetch = async input => {
+      const { pathname } = new URL(input.url ?? input)
+      if (pathname === '/api/usage/token/') return Response.json({ total_available: 100 })
+      if (pathname === '/api/pricing') return Response.json({ data: [{ model_name: 'claude-opus-5-6', enable_groups: ['cc'] }] })
+      if (pathname === '/v1/models') return Response.json({ data: [] })
+      if (pathname === '/v1/chat/completions') return Response.json({ error: { message: '已选分组=[cc]' } }, { status: 400 })
+      throw new Error('Unexpected HTTP request to ' + pathname)
+    }
+  `)
+  const script = fileURLToPath(new URL('../scripts/live-check.mjs', import.meta.url))
+  const run = spawnSync(process.execPath, ['--import', gateway, script, '--model', 'claude-opus-5-6', '--with-vision'], {
+    env: { ...process.env, HOME: dir, DSH_HOME: dir, FAKE_CLAUDE_DIR: dir }, encoding: 'utf8', timeout: 20_000,
+  })
+  assert.equal(run.status, 0, run.stderr)
+  const entries = (await readFile(join(dir, 'log.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(entries.filter(row => row.kind === 'start').map(({ args }) => args[args.indexOf('--model') + 1]),
+    ['claude-opus-5-6', 'claude-opus-5-6'])
+})
 
 test('the CLI tasks check requires three projected task completions as well as a correct file and answer', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'packy-task-check-'))
@@ -25,7 +58,7 @@ test('the CLI tasks check requires three projected task completions as well as a
   const checker = fileURLToPath(new URL('../scripts/claude-check.mjs', import.meta.url))
   const cli = fileURLToPath(new URL('./fixtures/fake-claude-agent.mjs', import.meta.url))
   for (const count of [0, 3]) {
-    const run = spawnSync(process.execPath, [checker, '--transport', 'cli', '--model', 'claude-sonnet-5-5', '--kind', 'tasks', '--cli-path', cli], {
+    const run = spawnSync(process.execPath, [checker, '--transport', 'cli', '--model', 'claude-sonnet-5-6', '--kind', 'tasks', '--cli-path', cli], {
       env: { ...process.env, DSH_HOME: dir, FAKE_CLAUDE_DIR: dir }, encoding: 'utf8', timeout: 20_000,
     })
     assert.equal(run.status, count === 0 ? 1 : 0, run.stderr)
@@ -79,7 +112,7 @@ test('a business answer with incorrect arithmetic fails even with a complete HTT
   })
   const check = await createClaudeCheck({ key: 'sk-business-fixture-only' })
   t.after(() => check.close())
-  const result = await check.run({ model: 'claude-opus-5-5' })
+  const result = await check.run({ model: 'claude-opus-5-6' })
   assert.equal(result.ok, false)
   assert.equal(result.failure.code, 'CHECK')
   assert.equal(result.requests[0].status, 200)
@@ -117,7 +150,7 @@ test('the checker keeps raw test-message 403 evidence without treating it as a k
   })
   const check = await createClaudeCheck({ key: 'sk-business-fixture-only', maxRetries: 2, builtPath: new URL('../src/index.js', import.meta.url) })
   t.after(() => check.close())
-  const result = await check.run({ model: 'claude-opus-5-5' })
+  const result = await check.run({ model: 'claude-opus-5-6' })
   assert.equal(result.failure.code, 'GATEWAY_TEST_MESSAGE')
   assert.equal(result.requests[0].status, 403)
   assert.match(result.requests[0].error, /already connected and authorized/u)

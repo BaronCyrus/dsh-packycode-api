@@ -54,9 +54,9 @@ test('recognizes a rejected key from its status or wording', () => {
 })
 
 test('leaves transient gateway faults to the key it already used', () => {
-  const channelFault = '400 {"error":{"code":"model_not_found","message":"当前令牌未覆盖供应商 \\"Anthropic\\"（模型=claude-opus-5-5）"}}'
+  const channelFault = '400 {"error":{"code":"model_not_found","message":"当前令牌未覆盖供应商 \\"Anthropic\\"（模型=claude-opus-5-6）"}}'
   assert.equal(classifyGatewayFailure(channelFault), undefined)
-  assert.equal(classifyGatewayFailure('503 {"error":{"message":"分组 cc-sale 下模型 claude-opus-5-5 无可用渠道"}}'), undefined)
+  assert.equal(classifyGatewayFailure('503 {"error":{"message":"分组 cc-sale 下模型 claude-opus-5-6 无可用渠道"}}'), undefined)
   assert.equal(classifyGatewayFailure(''), undefined)
   assert.equal(classifyGatewayFailure(undefined), undefined)
 })

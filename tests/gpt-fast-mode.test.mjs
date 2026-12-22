@@ -70,7 +70,7 @@ test('isGptResponsesModel matches only GPT chat models on openai-responses', () 
   assert.equal(isGptResponsesModel('gpt-6.1-terra'), false)
   assert.equal(isGptResponsesModel('gpt-image-2.6-flare'), false)
   assert.equal(isGptResponsesModel('deepseek-flash'), false)
-  assert.equal(isGptResponsesModel('claude-opus-5-5'), false)
+  assert.equal(isGptResponsesModel('claude-opus-5-6'), false)
   assert.equal(isGptResponsesModel({ id: 'gpt-6.2-sol', api: 'openai-completions' }), false)
 })
 

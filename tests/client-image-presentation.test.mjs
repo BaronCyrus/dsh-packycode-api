@@ -76,7 +76,7 @@ for (const protocol of ['native', 'ptc', 'cli']) for (const version of HOST_VERS
     data: { ...savedResult.data, message: { ...savedResult.data.message, content: [image] } } }
     : protocol === 'ptc' ? { type: 'tool/ptc-dispatch', seq: 4, data: { name: 'packycode_image_generate', subCallId: 'nested-image', isError: false, content: [image] } }
       : { type: 'assistant/message', seq: 4, data: { turn: 1, step: 1, message: {
-        source: { kind: 'model', provider: 'packycode', model: 'claude-opus-5-5' }, content: [image],
+        source: { kind: 'model', provider: 'packycode', model: 'claude-opus-5-6' }, content: [image],
       } } }
   const entries = [
     { type: 'turn/start', seq: 1, data: { turn: 1 } },

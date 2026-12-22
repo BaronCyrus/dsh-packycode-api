@@ -170,8 +170,8 @@ test('switching PackyCode models selects the quoted key and its Claude route imm
   const fx = composerFixture(t)
   await fx.mount()
   fx.setChat({ ...chatBalance(), selection: { keyId: 'chat-a', transport: 'cli', groupsKnown: false } })
-  await fx.provider('packycode', 'claude-opus-5-5')
-  assert.equal(fx.calls.filter(item => item.endpoint === 'balance').at(-1).payload.model, 'claude-opus-5-5')
+  await fx.provider('packycode', 'claude-opus-5-6')
+  assert.equal(fx.calls.filter(item => item.endpoint === 'balance').at(-1).payload.model, 'claude-opus-5-6')
   assert.equal(fx.chat().figure, usd(500))
   assert.ok(fx.chat().lines.includes(`${zh.composerKey}: Backup key`))
   assert.ok(fx.chat().lines.includes(zh.composerClaudeUnknown))
@@ -202,7 +202,7 @@ test('the Codex route warns about gateway policy before a turn and follows the d
 test('a running turn shows its dispatched key and compaction state until the turn ends', async t => {
   const fx = composerFixture(t)
   await fx.mount()
-  await fx.provider('packycode', 'claude-opus-5-5')
+  await fx.provider('packycode', 'claude-opus-5-6')
   fx.setActivity({ selection: { keyId: 'chat-a', transport: 'cli', groupsKnown: true }, compaction: 'running' })
   await fx.running(true)
   assert.equal(fx.chat().figure, usd(500))
@@ -239,7 +239,7 @@ test('the PackyCode quota still hides for other providers and after a failed rea
 test('the Settings toggle defaults to showing composer balances and can hide and restore them without affecting Settings balances', async t => {
   const text = node => (typeof node === 'string' ? node : node.children.map(text).join(''))
   let showComposerBalance = true
-  const current = { current: { provider: 'packycode', model: 'claude-opus-5-5' } }
+  const current = { current: { provider: 'packycode', model: 'claude-opus-5-6' } }
   let sessionState = { running: false }
   let activity = {}
   const calls = []

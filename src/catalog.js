@@ -11,8 +11,8 @@
  *   ends early. So every model pins the protocol its vendor serves here.
  *
  * Effort levels come from each vendor's documentation, because an effort the
- * model does not support is refused before the request is sent: Claude Fable
- * 5.2 and Opus 5.5 (platform.claude.com effort docs), GPT-6.2 Sol and GPT-6.3
+ * model does not support is refused before the request is sent: Claude
+ * (platform.claude.com/docs/en/build-with-claude/effort), GPT-6.2 Sol and GPT-6.3
  * Astra `reasoning.effort` (developers.openai.com), DeepSeek
  * thinking mode (`low|high|max` effort, or off, for Flash
  * and V4 Pro alike), Grok 4.7
@@ -25,6 +25,7 @@
 
 import { DEFAULT_API_HOST, PROVIDER } from './constants.js'
 import { ANTIGRAVITY_MODELS, GEMINI_TITLE } from './antigravity-models.js'
+import { CLAUDE_FABLE, CLAUDE_HAIKU, CLAUDE_OPUS, CLAUDE_SONNET } from './claude-models.js'
 
 /** pi-ai never reads this gateway's pricing; the harness zeroes cost anyway. */
 const NO_COST = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
@@ -59,9 +60,8 @@ const DEEPSEEK_LEVELS = Object.freeze({
 })
 
 /**
- * Claude Fable 5.2, the Claude 5.5 models, GPT-6.2 Sol and GPT-6.3 Astra
- * cannot disable reasoning, so `off` is pinned unsupported. Claude effort
- * is sent through the native Messages API.
+ * The Claude and GPT models here offer five reasoning levels. The plugin
+ * disables `off` and sends Claude effort through the native Messages API.
  */
 const ALWAYS_THINKING_LEVELS = Object.freeze({
   off: null,
@@ -215,7 +215,7 @@ export const PACKYCODE_MODELS = Object.freeze([
     // adaptive, `output_config.effort` low | medium | high | xhigh | max is
     // the only depth control, and temperature is rejected. PackyCode lists
     // it with the `anthropic` endpoint alone, in every Claude group.
-    id: 'claude-fable-5-2',
+    id: CLAUDE_FABLE,
     name: 'Claude Fable 5.2',
     api: 'anthropic-messages',
     provider: PROVIDER,
@@ -232,8 +232,8 @@ export const PACKYCODE_MODELS = Object.freeze([
     }),
   }),
   Object.freeze({
-    id: 'claude-opus-5-5',
-    name: 'Claude Opus 5.5',
+    id: CLAUDE_OPUS,
+    name: 'Claude Opus 5.6',
     api: 'anthropic-messages',
     provider: PROVIDER,
     baseUrl: MESSAGES_BASE,
@@ -251,8 +251,8 @@ export const PACKYCODE_MODELS = Object.freeze([
     }),
   }),
   Object.freeze({
-    id: 'claude-sonnet-5-5',
-    name: 'Claude Sonnet 5.5',
+    id: CLAUDE_SONNET,
+    name: 'Claude Sonnet 5.6',
     api: 'anthropic-messages',
     provider: PROVIDER,
     baseUrl: MESSAGES_BASE,
@@ -269,8 +269,8 @@ export const PACKYCODE_MODELS = Object.freeze([
   }),
   Object.freeze({
     // platform.claude.com/docs/en/models/haiku-5-5/overview: 1M context,
-    // 128K max output — the same as Opus and Sonnet 5.5.
-    id: 'claude-haiku-5-5',
+    // 128K max output.
+    id: CLAUDE_HAIKU,
     name: 'Claude Haiku 5.5',
     api: 'anthropic-messages',
     provider: PROVIDER,

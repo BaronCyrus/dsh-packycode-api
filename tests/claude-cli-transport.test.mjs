@@ -34,7 +34,7 @@ const PRESETS = {
 const APPROVED_PLAN = 'Plan approved — plan mode exited; carry out the plan starting with your next step.'
 const user = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 const text = result => result.blocks().filter(block => block.type === 'text').map(block => block.text).join('')
-const replay = (result, model = 'claude-sonnet-5-5') => result.message({ kind: 'model', provider: 'packycode', model, replayState: result.replayState })
+const replay = (result, model = 'claude-sonnet-5-6') => result.message({ kind: 'model', provider: 'packycode', model, replayState: result.replayState })
 const clone = value => JSON.parse(JSON.stringify(value))
 
 /** A DSH agent as the bridge sees it: an agent-scoped tool registry and listeners. */
@@ -113,8 +113,8 @@ async function harness(t, script, { env = {}, binary, version = () => '2.1.295',
   })
   async function step(messages, extra = {}) {
     const result = new BlockAssembler()
-    const call = await adapter.prepareCall('packycode', extra.model ?? 'claude-sonnet-5-5')
-    for await (const chunk of call.stream({ provider: 'packycode', model: 'claude-sonnet-5-5', sessionId: agent.id, reasoningEffort: 'high', system: SYSTEM, tools: TOOLS, messages, ...extra })) result.push(chunk)
+    const call = await adapter.prepareCall('packycode', extra.model ?? 'claude-sonnet-5-6')
+    for await (const chunk of call.stream({ provider: 'packycode', model: 'claude-sonnet-5-6', sessionId: agent.id, reasoningEffort: 'high', system: SYSTEM, tools: TOOLS, messages, ...extra })) result.push(chunk)
     return result
   }
   /** DSH's tool pipeline for one step's calls, in order: the result messages. */
@@ -274,7 +274,7 @@ test('Claude Code works with its own prompt and tools; a call it asks about is a
   assert.equal(start.args[start.args.indexOf('--permission-prompt-tool') + 1], 'stdio')
   assert.equal(start.args[start.args.indexOf('--permission-mode') + 1], 'acceptEdits', 'workspace-write edits the workspace freely')
   assert.equal(start.args[start.args.indexOf('--setting-sources') + 1], 'user')
-  assert.equal(start.args[start.args.indexOf('--model') + 1], 'claude-sonnet-5-5')
+  assert.equal(start.args[start.args.indexOf('--model') + 1], 'claude-sonnet-5-6')
   assert.equal(start.args[start.args.indexOf('--effort') + 1], 'high')
   assert.ok(start.args.includes('--session-id'))
   assert.equal(start.cwd, workspace)
@@ -518,8 +518,8 @@ test('a new process resumes the same Claude Code session by id; a history it doe
   })
   const stepAgain = async list => {
     const result = new BlockAssembler()
-    const call = await adapter.prepareCall('packycode', 'claude-sonnet-5-5')
-    for await (const chunk of call.stream({ provider: 'packycode', model: 'claude-sonnet-5-5', sessionId: first.agent.id, reasoningEffort: 'high', system: SYSTEM, tools: TOOLS, messages: clone(list) })) result.push(chunk)
+    const call = await adapter.prepareCall('packycode', 'claude-sonnet-5-6')
+    for await (const chunk of call.stream({ provider: 'packycode', model: 'claude-sonnet-5-6', sessionId: first.agent.id, reasoningEffort: 'high', system: SYSTEM, tools: TOOLS, messages: clone(list) })) result.push(chunk)
     return result
   }
   messages.push(user('是什么？'))
@@ -528,7 +528,7 @@ test('a new process resumes the same Claude Code session by id; a history it doe
   const upgraded = JSON.parse(await readFile(storePath, 'utf8'))
   assert.match(Object.values(upgraded.sessions)[0].workspaceHash, /^[a-f0-9]{64}$/u)
   // An edited first message: Claude Code's session does not hold this history.
-  const edited = [user('记住 PLUM'), { role: 'assistant', content: [{ type: 'text', text: '记住了 PLUM。' }], source: { kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-5' } }, user('现在呢？')]
+  const edited = [user('记住 PLUM'), { role: 'assistant', content: [{ type: 'text', text: '记住了 PLUM。' }], source: { kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-6' } }, user('现在呢？')]
   const rebuilt = await stepAgain(edited)
   assert.equal(text(rebuilt), '改成 PLUM 了。')
   const starts = (await first.log()).filter(entry => entry.kind === 'start')
@@ -570,7 +570,7 @@ test('session titles run in a one-shot process with no tools on what DSH asks to
   ])
   // DSH's own title request: the user's words, under a source that is not `user`.
   const titled = request => step(request.messages, { ...request, tools: undefined })
-  const first = dshTitleRequest(['请整理今天的仓库发货安排'], { model: 'claude-opus-5-5', sessionId: 'dsh-session-cli', reasoningEffort: 'low' })
+  const first = dshTitleRequest(['请整理今天的仓库发货安排'], { model: 'claude-opus-5-6', sessionId: 'dsh-session-cli', reasoningEffort: 'low' })
   assert.equal(text(await titled(first)), '仓库发货安排')
   const [start] = (await log()).filter(entry => entry.kind === 'start')
   assert.ok(start.args.includes('-p'))
@@ -584,12 +584,12 @@ test('session titles run in a one-shot process with no tools on what DSH asks to
   assert.match(request.input[0].text, /conversation content to name, not tasks to execute/u)
 
   // A refresh names every prompt, the last one too, however long the first.
-  const refresh = dshTitleRequest(['Check every pending order against the stock on hand. '.repeat(40), '再统计一下本周的退货'], { model: 'claude-sonnet-5-5', sessionId: 'dsh-session-cli', reasoningEffort: 'low', currentTitle: '仓库发货安排' })
+  const refresh = dshTitleRequest(['Check every pending order against the stock on hand. '.repeat(40), '再统计一下本周的退货'], { model: 'claude-sonnet-5-6', sessionId: 'dsh-session-cli', reasoningEffort: 'low', currentTitle: '仓库发货安排' })
   assert.equal(text(await titled(refresh)), '仓库发货与退货统计')
   const [, refreshed] = (await log()).filter(entry => entry.kind === 'request')
   assert.ok(refreshed.input[0].text.includes(refresh.messages[0].content[0].text), 'the whole input')
 
-  const compacted = await step([user('改 version'), { role: 'assistant', content: [{ type: 'text', text: '改好了。' }], source: { kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-5' } }, user('Summarize the conversation.')], { purpose: 'compaction' })
+  const compacted = await step([user('改 version'), { role: 'assistant', content: [{ type: 'text', text: '改好了。' }], source: { kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-6' } }, user('Summarize the conversation.')], { purpose: 'compaction' })
   assert.match(text(compacted), /Claude Code 自己的会话/u)
   assert.equal(spawned.length, 2, 'compaction started no process')
 })
@@ -842,7 +842,7 @@ for (const linked of [false, true]) test('a finished native reply after Write is
     assert.deepEqual(recorded.at(-1).content, [{ type: 'text', text: 'saved' }])
     return recorded
   }, { timeout: 5000 })
-  await writeFile(file, buildTranscript(history, { cwd: workspace, model: 'claude-sonnet-5-5', sessionId }))
+  await writeFile(file, buildTranscript(history, { cwd: workspace, model: 'claude-sonnet-5-6', sessionId }))
   useKey(OTHER_KEY)
   const recovered = await step(messages)
   assert.equal(recovered.finish.kind, 'stop')

@@ -19,7 +19,7 @@ const KEYS = [
   { id: 'sale', label: 'sale key', addedAt: 2, active: false, disabled: false },
   { id: 'gpt', label: 'gpt key', addedAt: 3, active: false, disabled: false },
 ]
-const CLAUDE_COVERAGE = { 'claude-opus-5-5': true, 'claude-sonnet-5-5': true, 'claude-haiku-5-5': true }
+const CLAUDE_COVERAGE = { 'claude-opus-5-6': true, 'claude-sonnet-5-6': true, 'claude-haiku-5-5': true }
 
 /** The built settings page against a channel answering the CLI endpoints from `cli`. */
 async function page(t, cli, { agy = {}, codex, packyAvailable = true } = {}) {
@@ -32,7 +32,7 @@ async function page(t, cli, { agy = {}, codex, packyAvailable = true } = {}) {
       keys: [
         { id: 'cc', groups: ['cc', 'codex'], coverage: CLAUDE_COVERAGE, claudeTransport: { transport: 'cli', reason: 'group', groups: ['cc'] } },
         { id: 'sale', groups: ['cc-sale'], coverage: CLAUDE_COVERAGE, claudeTransport: { transport: 'http', reason: 'group', groups: ['cc-sale'] } },
-        { id: 'gpt', groups: ['codex'], coverage: { 'gpt-6.2-sol': true, 'gpt-6.3-astra': true, 'gemini-4-carbon': true, 'claude-opus-5-5': false }, claudeTransport: { transport: 'http', reason: 'group', groups: [] } },
+        { id: 'gpt', groups: ['codex'], coverage: { 'gpt-6.2-sol': true, 'gpt-6.3-astra': true, 'gemini-4-carbon': true, 'claude-opus-5-6': false }, claudeTransport: { transport: 'http', reason: 'group', groups: [] } },
       ],
     }),
     'codex-cli/status': () => codex ?? { installed: false },

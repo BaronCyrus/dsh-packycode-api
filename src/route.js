@@ -10,6 +10,7 @@ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { isOfficialReviewRequest } from './auto-review.js'
 import { GEMINI_REVIEW_TOOL } from './antigravity-review.js'
 import { ANTIGRAVITY_MODELS, GEMINI_TITLE, isAntigravityModel } from './antigravity-models.js'
+import { CLAUDE_HAIKU, CLAUDE_MODEL_IDS } from './claude-models.js'
 import { isClaudeModel } from './claude-transport.js'
 import { CODEX_TOOL } from './codex-agent.js'
 import { codexContinuation } from './codex-transport.js'
@@ -50,9 +51,7 @@ const REQUEST_LIMITS = Object.freeze({
 /** Models that use a smaller model from the same family for session titles. */
 const TITLE_MODELS = Object.freeze({
   'deepseek-v4-pro': 'deepseek-flash',
-  'claude-fable-5-2': 'claude-haiku-5-5',
-  'claude-opus-5-5': 'claude-haiku-5-5',
-  'claude-sonnet-5-5': 'claude-haiku-5-5',
+  ...Object.fromEntries(CLAUDE_MODEL_IDS.map(id => [id, CLAUDE_HAIKU])),
 })
 
 /** A title describes the preceding conversation; it must not implement its task. */
@@ -390,7 +389,7 @@ export function createRouteAdapter({ ring, keys, fallbackSessionId, resolveAttac
       const limit = contextLimit(model)
       const prepared = await super.prepareCall(provider, model, signal)
       const routeTitle = isGptResponsesModel(model) || isAntigravityModel(model)
-        || TITLE_MODELS[model] !== undefined || model === 'claude-haiku-5-5'
+        || TITLE_MODELS[model] !== undefined
       return {
         ...prepared,
         model: sessionModelInfo(prepared.model, limit),

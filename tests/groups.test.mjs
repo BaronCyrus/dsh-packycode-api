@@ -27,6 +27,8 @@ const PRICING = {
     { model_name: 'claude-fable-5-2', enable_groups: ['aws-q', 'cc-expensive', 'cc', 'claude-officially', 'cc-sale'], supported_endpoint_types: ['anthropic'] },
     { model_name: 'claude-opus-5-5', enable_groups: ['cc', 'cc-expensive', 'claude-officially', 'cc-sale'] },
     { model_name: 'claude-sonnet-5-5', enable_groups: ['cc-expensive', 'claude-officially', 'cc-sale', 'cc'] },
+    { model_name: 'claude-opus-5-6', enable_groups: ['cc', 'test'], supported_endpoint_types: ['anthropic'] },
+    { model_name: 'claude-sonnet-5-6', enable_groups: ['cc', 'test'], supported_endpoint_types: ['anthropic'] },
     { model_name: 'claude-haiku-5-5', enable_groups: ['claude-officially', 'cc'] },
     { model_name: 'grok-4.6', enable_groups: ['grok-sale'] },
     { model_name: 'hy4', enable_groups: ['hunyuan-officially'], supported_endpoint_types: ['anthropic', 'openai', 'openai-response'] },
@@ -86,7 +88,7 @@ test('a reading that could not reach a key is retried after a short wait, not af
 test('pricing keeps the catalog models\' groups and each group\'s description', () => {
   const pricing = parsePricing(PRICING)
   // jev-1.14.0 is not in the picker, but auto review asks it, so its group counts.
-  assert.deepEqual(Object.keys(pricing.modelGroups).sort(), ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.3-astra', 'hy4', 'jev-1.14.0'])
+  assert.deepEqual(Object.keys(pricing.modelGroups).sort(), ['claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'deepseek-flash', 'deepseek-v4-pro', 'gpt-6.2-sol', 'gpt-6.3-astra', 'hy4', 'jev-1.14.0'])
   assert.deepEqual(pricing.modelGroups['jev-1.14.0'], ['typesafe-officially'])
   assert.deepEqual(pricing.modelGroups.hy4, ['hunyuan-officially'])
   assert.deepEqual(pricing.modelGroups['claude-haiku-5-5'], ['cc', 'claude-officially'])
@@ -106,8 +108,8 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'gemini-4-hydrogen': false,
     'gemini-4-neon': false,
     'claude-fable-5-2': false,
-    'claude-opus-5-5': false,
-    'claude-sonnet-5-5': false,
+    'claude-opus-5-6': false,
+    'claude-sonnet-5-6': false,
     'claude-haiku-5-5': false,
     'jev-1.14.0': false,
   })
@@ -116,12 +118,11 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
   assert.equal(catalogCoverage({ groups: ['codex-sale', 'hunyuan-officially'], modelGroups }).hy4, true)
   assert.equal(catalogCoverage({ groups: ['codex-sale'], modelGroups })['gpt-6.2-sol'], true)
   assert.equal(catalogCoverage({ groups: ['azure-officially'], modelGroups })['gpt-6.2-sol'], false)
-  // cc-sale serves Fable, Opus and Sonnet but not Haiku.
+  // This pricing sample includes Fable but not Haiku in cc-sale.
   assert.equal(catalogCoverage({ groups: ['cc-sale'], modelGroups })['claude-haiku-5-5'], false)
-  assert.equal(catalogCoverage({ groups: ['cc-sale'], modelGroups })['claude-opus-5-5'], true)
   assert.equal(catalogCoverage({ groups: ['cc-sale'], modelGroups })['claude-fable-5-2'], true)
   // The key's own model list wins a disagreement in the reachable direction.
-  assert.equal(catalogCoverage({ groups: ['codex'], models: new Set(['claude-opus-5-5']), modelGroups })['claude-opus-5-5'], true)
+  assert.equal(catalogCoverage({ groups: ['codex'], models: new Set(['claude-opus-5-6']), modelGroups })['claude-opus-5-6'], true)
   // No groups, no pricing, no model list: nothing is claimed.
   assert.deepEqual(catalogCoverage({}), {})
   assert.deepEqual(catalogCoverage({ models: new Set(['deepseek-flash']) }), {
@@ -135,11 +136,22 @@ test('coverage takes either source as evidence and leaves the rest unknown', () 
     'gemini-4-hydrogen': false,
     'gemini-4-neon': false,
     'claude-fable-5-2': false,
-    'claude-opus-5-5': false,
-    'claude-sonnet-5-5': false,
+    'claude-opus-5-6': false,
+    'claude-sonnet-5-6': false,
     'claude-haiku-5-5': false,
     'jev-1.14.0': false,
   })
+})
+
+test('Opus and Sonnet 5.6 coverage does not inherit access to 5.5', () => {
+  const { modelGroups } = parsePricing(PRICING)
+  const older = new Set(['claude-opus-5-5', 'claude-sonnet-5-5'])
+  const sale = catalogCoverage({ groups: ['cc-sale'], models: older, modelGroups })
+  const cc = catalogCoverage({ groups: ['cc'], modelGroups })
+  for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+    assert.equal(sale[id], false)
+    assert.equal(cc[id], true)
+  }
 })
 
 test('GPT-6.3 Astra coverage uses its own gateway entry even when GPT-6.2 Astra is still listed', () => {
@@ -238,18 +250,18 @@ test('each key reports its groups and reachable catalog models, with no key mate
   const value = await reader.read()
   assert.doesNotMatch(JSON.stringify(value), /sk-(codex|claude)-key/u)
   assert.deepEqual(value.keys.map(key => key.groups), [['codex', 'deepseek-officially'], ['cc']])
-  assert.equal(value.keys[0].coverage['claude-opus-5-5'], false)
-  assert.equal(value.keys[1].coverage['claude-opus-5-5'], true)
+  assert.equal(value.keys[0].coverage['claude-opus-5-6'], false)
+  assert.equal(value.keys[1].coverage['claude-opus-5-6'], true)
   assert.equal(value.descriptions.cc, 'claude code专用')
-  assert.deepEqual(value.requirements['claude-opus-5-5'], ['cc', 'cc-expensive', 'cc-sale', 'claude-officially'])
+  assert.deepEqual(value.requirements['claude-opus-5-6'], ['cc', 'test'])
   // The probe never names a routable model, and nothing follows a redirect.
   const probes = net.calls.filter(call => call.url.endsWith('/v1/chat/completions'))
   assert.equal(probes.length, 2)
   assert.ok(net.calls.every(call => call.redirect === 'error'))
   assert.ok(net.calls.filter(call => call.url.endsWith('/api/pricing')).every(call => call.url.startsWith('https://status.example') && call.key === undefined))
 
-  assert.equal(reader.covers('b', 'claude-opus-5-5'), true)
-  assert.equal(reader.covers('a', 'claude-opus-5-5'), false)
+  assert.equal(reader.covers('b', 'claude-opus-5-6'), true)
+  assert.equal(reader.covers('a', 'claude-opus-5-6'), false)
   assert.equal(reader.covers('a', 'unknown-model'), undefined)
   assert.deepEqual(reader.groupsOf('b'), ['cc'])
   assert.deepEqual(reader.requiredGroups('claude-haiku-5-5'), ['cc', 'claude-officially'])
@@ -316,7 +328,7 @@ test('keys are read concurrently and in order, and a lost probe keeps the model-
   // The probe never answered; the model list still says what the key reaches.
   assert.equal(value.keys[1].groups, undefined)
   assert.equal(value.keys[1].coverage['deepseek-flash'], true)
-  assert.equal(value.keys[1].coverage['claude-opus-5-5'], false)
+  assert.equal(value.keys[1].coverage['claude-opus-5-6'], false)
 })
 
 test('a key is passed over only on evidence, and the active pointer is never moved', () => {

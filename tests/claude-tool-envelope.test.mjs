@@ -15,7 +15,7 @@ test('wire tools use CLI MCP names while streamed calls and result() retain nati
     requests.push(body)
     return anthropicStream(body.model, { type: 'tool_use', id: 'inventory_call', name: body.tools[0].name, input: { sku: 'KB-87' } })
   })
-  const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === 'claude-sonnet-5-5')
+  const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === 'claude-sonnet-5-6')
   const context = { messages: [user], tools: [tool('lookup_inventory')] }, before = JSON.stringify(context)
   const options = { apiKey: key, onPayload: payload => ({ ...payload, tool_choice: { type: 'tool', name: 'lookup_inventory' } }) }
   const events = []
@@ -41,7 +41,7 @@ test('tool replay preserves the wire alias, result id and signed thinking throug
       ? { type: 'tool_use', id: 'inventory_call', name: body.tools[0].name, input: { sku: 'KB-87' } }
       : { type: 'text', text: '35' })
   })
-  const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === 'claude-sonnet-5-5')
+  const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === 'claude-sonnet-5-6')
   const context = { messages: [user], tools: [tool('lookup_inventory')] }
   const first = await provider.streamSimple(model, context, { apiKey: key, reasoning: 'low' }).result()
   assert.equal(first.content[0].name, 'lookup_inventory')
@@ -139,14 +139,14 @@ test('Haiku matches CLI omitted summaries while keeping effort, output limits an
 test('Anthropic server tools retain their defined names', async t => {
   let body
   t.mock.method(globalThis, 'fetch', async (input, init) => { body = await new Request(input, init).json(); return anthropicStream(body.model) })
-  const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === 'claude-sonnet-5-5')
+  const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === 'claude-sonnet-5-6')
   await provider.streamSimple(model, { messages: [user], tools: [tool('lookup_inventory')] }, { apiKey: key, onPayload: payload => ({ ...payload, tools: [{ type: 'web_search_20250305', name: 'web_search' }, ...payload.tools], tool_choice: { type: 'tool', name: 'web_search' } }) }).result()
   assert.equal(body.tools[0].name, 'web_search')
   assert.equal(body.tool_choice.name, 'web_search')
   assert.match(body.tools[1].name, /^mcp__dsh__/u)
 })
 
-for (const id of ['claude-fable-5-2', 'claude-sonnet-5-5', 'claude-opus-5-5']) test(`${id} exposes CLI progress updates with the required beta and preserves explicit summary requests`, async t => {
+for (const id of ['claude-fable-5-2', 'claude-sonnet-5-6', 'claude-opus-5-6']) test(`${id} exposes CLI progress updates with the required beta and preserves explicit summary requests`, async t => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (input, init) => { const request = new Request(input, init); const body = await request.json(); requests.push({ body, headers: request.headers }); return anthropicStream(body.model) })
   const provider = hostProvider(createPackyCodeProvider()), model = provider.getModels().find(m => m.id === id)

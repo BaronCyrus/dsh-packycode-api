@@ -1,5 +1,6 @@
 /** Bounded replay for the gateway's captured, inconsistent tool-request checks. */
 import { setTimeout as delay } from 'node:timers/promises'
+import { CLAUDE_HAIKU, CLAUDE_SONNET } from './claude-models.js'
 import { classifyTestMessagePolicy } from './failures.js'
 
 const MAX_ERROR_BYTES = 16 * 1024
@@ -58,8 +59,8 @@ function hasToolContext(context) {
  * refusals, Opus, capacity errors and accepted streams pass through.
  */
 export function createClaudeReplayFetch(fetchImpl, { model, context, delayMs = 1000 } = {}) {
-  const allowTestMessage = model?.id === 'claude-haiku-5-5'
-  const enabled = (allowTestMessage || model?.id === 'claude-sonnet-5-5') && hasToolContext(context ?? {})
+  const allowTestMessage = model?.id === CLAUDE_HAIKU
+  const enabled = (allowTestMessage || model?.id === CLAUDE_SONNET) && hasToolContext(context ?? {})
   return async (input, init) => {
     // The Messages SDK sends a JSON string. Never replay a consumed stream
     // supplied by a different transport; a Request can be cloned beforehand.

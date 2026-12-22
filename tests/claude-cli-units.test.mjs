@@ -49,7 +49,7 @@ test('DSH\'s permission settings map to the Claude Code permission mode that kee
 })
 
 test('CLI arguments and environment: Claude Code\'s own prompt and tools, permission prompts over stdio, the plugin\'s home and key only', () => {
-  const args = buildCliArgs({ model: 'claude-opus-5-5', effort: 'max', permissionMode: 'acceptEdits', cliSessionId: 'abc' })
+  const args = buildCliArgs({ model: 'claude-opus-5-6', effort: 'max', permissionMode: 'acceptEdits', cliSessionId: 'abc' })
   for (const flag of ['--input-format', '--include-partial-messages', '--allow-dangerously-skip-permissions', '--strict-mcp-config']) assert.ok(args.includes(flag), flag)
   assert.equal(args[args.indexOf('--permission-prompt-tool') + 1], 'stdio')
   assert.equal(args[args.indexOf('--permission-mode') + 1], 'acceptEdits')
@@ -57,7 +57,7 @@ test('CLI arguments and environment: Claude Code\'s own prompt and tools, permis
   assert.equal(args[args.indexOf('--session-id') + 1], 'abc')
   assert.equal(args[args.indexOf('--effort') + 1], 'max')
   for (const flag of ['-p', '--tools', '--append-system-prompt', '--append-system-prompt-file', '--system-prompt', '--mcp-config', '--disable-slash-commands', '--no-session-persistence', '--resume']) assert.ok(!args.includes(flag), flag)
-  const resumed = buildCliArgs({ model: 'claude-opus-5-5', cliSessionId: 'abc', resume: true })
+  const resumed = buildCliArgs({ model: 'claude-opus-5-6', cliSessionId: 'abc', resume: true })
   assert.equal(resumed[resumed.indexOf('--resume') + 1], 'abc')
   assert.ok(!resumed.includes('--session-id'))
   assert.equal(resumed[resumed.indexOf('--permission-mode') + 1], 'default')
@@ -100,7 +100,7 @@ for (const pending of [false, true]) test('CLI shutdown is bounded and ' + (pend
   })
   const session = await startClaudeCliSession({
     binary: async () => '/fixture/claude', configDir: '/fixture/home', cwd: '/fixture/work',
-    baseUrl: 'https://fixture.invalid', model: 'claude-sonnet-5-5', apiKey: 'fixture', parentEnv: {},
+    baseUrl: 'https://fixture.invalid', model: 'claude-sonnet-5-6', apiKey: 'fixture', parentEnv: {},
     spawnImpl: () => child,
   })
   const response = session.respond({ kind: 'turn', content: [{ type: 'text', text: 'test' }] })
@@ -145,12 +145,12 @@ test('the CLI disables experimental gateway fields for fresh and continued turns
 })
 
 test('a request tells the transport its model, effort and DSH system text; the HTTP envelope is not part of it', () => {
-  const request = describeRequest({ model: 'claude-sonnet-5-5', max_tokens: 8000, output_config: { effort: 'high' }, system: [{ type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.295.abc;' }, { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK." }, { type: 'text', text: '只回复标题。' }], messages: [] }, { apiKey: 'sk-a', baseUrl: 'https://cf.api.fan', cwd: '/w' })
-  assert.equal(request.model, 'claude-sonnet-5-5')
+  const request = describeRequest({ model: 'claude-sonnet-5-6', max_tokens: 8000, output_config: { effort: 'high' }, system: [{ type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.295.abc;' }, { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK." }, { type: 'text', text: '只回复标题。' }], messages: [] }, { apiKey: 'sk-a', baseUrl: 'https://cf.api.fan', cwd: '/w' })
+  assert.equal(request.model, 'claude-sonnet-5-6')
   assert.equal(request.effort, 'high')
   assert.equal(request.maxTokens, 8000)
   assert.equal(request.system, '只回复标题。')
-  assert.notEqual(request.signature, describeRequest({ model: 'claude-sonnet-5-5', max_tokens: 8000, output_config: { effort: 'high' }, messages: [] }, { apiKey: 'sk-b', baseUrl: 'https://cf.api.fan', cwd: '/w' }).signature, 'another key is another process')
+  assert.notEqual(request.signature, describeRequest({ model: 'claude-sonnet-5-6', max_tokens: 8000, output_config: { effort: 'high' }, messages: [] }, { apiKey: 'sk-b', baseUrl: 'https://cf.api.fan', cwd: '/w' }).signature, 'another key is another process')
   assert.equal(dshSystemText('plain'), 'plain')
   assert.equal(baseUrlOf('https://cf.api.fan/v1/messages?beta=true'), 'https://cf.api.fan')
 })
@@ -214,7 +214,7 @@ test('DSH\'s history becomes Claude Code\'s own: mirrored calls are its tool cal
   assert.equal(history[4].content[0].type, 'tool_result')
   assert.deepEqual(history[5].content[0], { type: 'tool_use', id: 'cc_2', name: 'ExitPlanMode', input: {} })
   assert.ok(!JSON.stringify(history).includes('cache_control'))
-  const lines = buildTranscript(history, { sessionId: 's', cwd: '/w', model: 'claude-opus-5-5', version: '2.1.295', now: () => 1_800_000_000_000 }).trim().split('\n').map(line => JSON.parse(line))
+  const lines = buildTranscript(history, { sessionId: 's', cwd: '/w', model: 'claude-opus-5-6', version: '2.1.295', now: () => 1_800_000_000_000 }).trim().split('\n').map(line => JSON.parse(line))
   assert.equal(lines.length, history.length)
   assert.equal(lines[0].parentUuid, null)
   assert.equal(lines[1].parentUuid, lines[0].uuid)

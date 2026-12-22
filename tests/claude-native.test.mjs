@@ -10,7 +10,7 @@ import { anthropicStream } from './fixtures/anthropic.mjs'
 import { dshTitleRequest } from './fixtures/dsh-session-title.mjs'
 
 const KEY = 'sk-native-fixture-not-a-real-key'
-const MODELS = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+const MODELS = ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']
 const user = { role: 'user', content: 'Reply ok', timestamp: 1 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
 
@@ -136,8 +136,8 @@ async function route() {
   })
   async function turn(messages, extra = {}, prepared = true) {
     const result = new BlockAssembler()
-    const call = prepared ? await adapter.prepareCall('packycode', extra.model ?? 'claude-sonnet-5-5') : adapter
-    for await (const chunk of call.stream({ provider: 'packycode', model: 'claude-sonnet-5-5', sessionId: 'native-fixture', reasoningEffort: 'low', maxTokens: 2048, messages, ...extra })) result.push(chunk)
+    const call = prepared ? await adapter.prepareCall('packycode', extra.model ?? 'claude-sonnet-5-6') : adapter
+    for await (const chunk of call.stream({ provider: 'packycode', model: 'claude-sonnet-5-6', sessionId: 'native-fixture', reasoningEffort: 'low', maxTokens: 2048, messages, ...extra })) result.push(chunk)
     return result
   }
   return { adapter, ring, image, failures, turn }
@@ -172,7 +172,7 @@ test('native host tools, images and durable tool results roundtrip through Messa
   assert.match(requests[0].body.tools[0].name, /^mcp__dsh__echo_/u)
   assert.notEqual(requests[0].body.tool_choice?.type, 'none')
   assert.equal(requests[0].body.messages[0].content.find(item => item.type === 'image').source.data, image.data.toString('base64'))
-  messages.push(first.message({ kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-5', replayState: first.replayState }))
+  messages.push(first.message({ kind: 'model', provider: 'packycode', model: 'claude-sonnet-5-6', replayState: first.replayState }))
   messages.push(createToolResultMessage({ callId: call.id, content: [{ type: 'text', text: 'ok' }], isError: false }))
   block = { type: 'text', text: 'ok' }
   const second = await turn(JSON.parse(JSON.stringify(messages)), { tools })

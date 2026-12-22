@@ -258,7 +258,7 @@ test('the model menu toggles GPT Fast mode on and off for PackyCode GPT models',
   }
   for (const [provider, model] of [
     ['packycode', 'deepseek-flash'],
-    ['packycode', 'claude-opus-5-5'],
+    ['packycode', 'claude-opus-5-6'],
     ['packycode', 'grok-4.7'],
     ['packycode', 'hy4'],
     ['packycode', 'gemini-4-carbon'],

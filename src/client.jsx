@@ -13,6 +13,7 @@ import * as react from 'react'
 import communityQr from '../docs/assets/qq-group.jpeg'
 import { ANTIGRAVITY_CLI_CHANNEL } from './antigravity-cli-rpc.js'
 import { ANTIGRAVITY_MODELS, GEMINI_GROUP } from './antigravity-models.js'
+import { CLAUDE_MODEL_IDS } from './claude-models.js'
 import { compareSemver } from './semver.js'
 import { en, zh } from './client-copy.js'
 import { STYLE } from './client-style.js'
@@ -39,7 +40,6 @@ const SEARCH_SETTLE_MS = 1_500
 const INSTALL_POLL_MS = 2_000
 /** The auto review counts are re-read this often while the page is open. */
 const REVIEW_POLL_MS = 5_000
-const CLAUDE_MODELS = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
 const OWN_SEARCH_IDS = { auto: 'packycode-api-auto', packycode: 'packycode-api' }
 const FOREIGN_NAMES = { codex: 'Codex', kimi: 'Kimi' }
 /** The catalog's models by family, for the "reaches" line under each key. */
@@ -49,7 +49,7 @@ const MODEL_FAMILIES = [
   ['Grok', ['grok-4.7']],
   ['Hunyuan', ['hy4']],
   ['Gemini', Object.keys(ANTIGRAVITY_MODELS)],
-  ['Claude', ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']],
+  ['Claude', CLAUDE_MODEL_IDS],
   // Not in the picker: auto review's classifier.
   ['Jev', ['jev-1.14.0']],
 ]
@@ -269,7 +269,7 @@ function KeyGroups({ group, descriptions, loading, t }) {
 /** Which transport this key's Claude requests take, when the key reaches Claude. */
 function ClaudeRoute({ group, t }) {
   const route = group.claudeTransport
-  if (route === undefined || !CLAUDE_MODELS.some(id => group.coverage?.[id] === true)) return null
+  if (route === undefined || !CLAUDE_MODEL_IDS.some(id => group.coverage?.[id] === true)) return null
   const hint = route.transport !== 'cli'
     ? t('keyClaudeHttpHint')
     : route.reason === 'unknown'

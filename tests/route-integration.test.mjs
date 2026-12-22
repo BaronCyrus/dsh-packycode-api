@@ -128,7 +128,7 @@ test('an official review request never carries temperature to a model that rejec
 
 test('resolved metadata carries context, modalities, and the vendor efforts', async () => {
   const { adapter } = route()
-  const claude = await adapter.resolveModel(PROVIDER, 'claude-opus-5-5')
+  const claude = await adapter.resolveModel(PROVIDER, 'claude-opus-5-6')
   assert.equal(claude.context.contextWindow, 1_000_000)
   assert.deepEqual([...claude.inputModalities], ['text', 'image'])
   assert.deepEqual(claude.reasoning.efforts.map(effort => effort.id), ['low', 'medium', 'high', 'xhigh', 'max'])
@@ -175,7 +175,7 @@ test('resolved metadata carries context, modalities, and the vendor efforts', as
 
 test('a session set to a model that left the catalog is refused as an unknown model', async () => {
   const { adapter, reads } = route()
-  for (const model of ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash']) {
+  for (const model of ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-5.6-sol', 'gemini-4-argon', 'gemini-3.8-flash', 'claude-opus-5-5', 'claude-sonnet-5-5']) {
     await assert.rejects(async () => adapter.prepareCall(PROVIDER, model), { code: 'UNKNOWN_MODEL', message: `pi-ai provider "${PROVIDER}" has no configured model "${model}"` })
   }
   assert.deepEqual(reads, [])

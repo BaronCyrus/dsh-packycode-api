@@ -13,7 +13,7 @@ async function fixture(t) {
   t.after(() => rm(store, { recursive: true, force: true }))
   const sessionId = randomUUID()
   const cwd = join(store, 'project')
-  const model = 'claude-sonnet-5-5'
+  const model = 'claude-sonnet-5-6'
   const apiKey = 'private-fixture-' + randomUUID()
   const calls = ['a', 'b'].map(id => ({ type: 'tool_use', id, name: 'Write', input: { file_path: id, content: id } }))
   const results = new Map(calls.map(({ id }) => [id, { type: 'tool_result', tool_use_id: id, content: 'Saved ' + id }]))

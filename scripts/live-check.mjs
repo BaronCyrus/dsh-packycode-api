@@ -25,7 +25,9 @@
  * vision checks, skipping unrelated rotation/search/RPC checks.
  * `--gpt-window` checks the selected GPT window at low effort with a short
  * input. It reports the CLI window when available, without a long paid prompt.
- * `--with-vision` checks DeepSeek Flash (or the selected catalog model, which must
+ * Claude keys in `cc` or with unknown groups run the isolated Claude Code
+ * inventory check. With `--with-vision` they also run its color-label check.
+ * Otherwise `--with-vision` checks DeepSeek Flash (or the selected catalog model, which must
  * take images) with two color images through the host's attachment service;
  * the prompt hides the colors. Those turns run at the least effort the model
  * offers, as DSH's titles do: they check that the image arrives and is read,
@@ -36,6 +38,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { readStoredKey } from './stored-key.mjs'
 import { createVisionFixture } from './vision-fixture.mjs'
+import { createAgentCheck } from './claude-agent-check.mjs'
 import { createBusinessScenario, matchesBusinessAnswer } from './claude-scenarios.mjs'
 
 import { officialRequest, officialRequest2022, readDecision } from '../tests/fixtures/official-auto-review.mjs'
@@ -51,6 +54,7 @@ import {
   PACKYCODE_MODELS,
   PackyCodeKeyRing,
   SEARCH_BACKENDS,
+  claudeTransportFor,
   createBalanceReader,
   createGroupReader,
   createKeyChooser,
@@ -215,7 +219,24 @@ async function main() {
   console.log(`   projection carries key material: ${JSON.stringify(groups).includes(key) ? 'YES (bug)' : 'no'}\n`)
 
   console.log('3) one answer per model, through the registered route')
+  // The generic adapter above has no Claude Code agent. Use the isolated
+  // agent fixture for CLI keys, including when the group read failed.
+  const useClaudeCli = id => id.startsWith('claude-') && claudeTransportFor(entry).transport === 'cli'
+  const checkClaudeCli = async (model, kind) => {
+    const check = await createAgentCheck({ key, timeoutMs: 90_000 })
+    try {
+      const result = await check.run({ model, kind })
+      console.log(`   ${model} (Claude Code ${kind}) → ${result.ok ? 'ok' : 'FAILED: ' + mask(result.failure.message)}`)
+      if (!result.ok) process.exitCode = 1
+    } finally {
+      await check.close()
+    }
+  }
   for (const id of selectedModel === undefined ? CHECK_MODELS : [selectedModel]) {
+    if (useClaudeCli(id)) {
+      await checkClaudeCli(id, 'read')
+      continue
+    }
     const scenario = id.startsWith('claude-') ? createBusinessScenario('text') : undefined
     const result = await turn(route.adapter, id, scenario?.prompt, windowId ? { reasoningEffort: 'low' } : undefined)
     console.log(`   ${id.padEnd(16)} ${mask(describe(result))}`)
@@ -235,7 +256,10 @@ async function main() {
       console.log('\n3b) GPT fast mode through the registered route')
       await checkGptFast([selectedModel])
     }
-    if (process.argv.includes('--with-vision')) await checkVision(selectedModel)
+    if (process.argv.includes('--with-vision')) {
+      if (useClaudeCli(selectedModel)) await checkClaudeCli(selectedModel, 'image')
+      else await checkVision(selectedModel)
+    }
     return
   }
   if (process.argv.includes('--with-gpt-fast')) {

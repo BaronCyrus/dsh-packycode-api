@@ -61,7 +61,7 @@ test('an image after the last text is placed just before turn end', () => {
 
 test('CLI assistant images survive chat replay as view projections of the owned assistant reference', () => {
   const event = { type: 'assistant/message', seq: 7, data: { turn: 1, message: {
-    source: { kind: 'model', provider: 'packycode', model: 'claude-opus-5-5' }, content: [{ type: 'text', text: 'Done' }, image],
+    source: { kind: 'model', provider: 'packycode', model: 'claude-opus-5-6' }, content: [{ type: 'text', text: 'Done' }, image],
   } } }
   assert.deepEqual(imageConversationNode.match(event), { id: 'cli:7', role: 'update' })
   const view = imageConversationNode.buildViewNode(context([event, end]))
@@ -70,7 +70,7 @@ test('CLI assistant images survive chat replay as view projections of the owned 
   assert.equal(view.anchorSeq, 8.025)
   assert.deepEqual(imageConversationNode.buildViewNode(context([JSON.parse(JSON.stringify(event)), end])), view)
   assert.equal(event.data.message.content.length, 2, 'no synthetic tool event is persisted')
-  for (const source of [{ kind: 'user' }, { kind: 'plugin', plugin: 'other' }, { kind: 'model', provider: 'other', model: 'claude-opus-5-5' }, { kind: 'model', provider: 'packycode', model: 'gpt-6.1-sol' }]) {
+  for (const source of [{ kind: 'user' }, { kind: 'plugin', plugin: 'other' }, { kind: 'model', provider: 'other', model: 'claude-opus-5-6' }, { kind: 'model', provider: 'packycode', model: 'gpt-6.1-sol' }]) {
     assert.equal(imageConversationNode.match({ ...event, data: { ...event.data, message: { ...event.data.message, source } } }), null)
   }
 })

@@ -1,6 +1,7 @@
 /** Claude Messages over HTTP, or through the official CLI for keys whose group requires it. */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
+import { CLAUDE_HAIKU, CLAUDE_MODEL_IDS } from './claude-models.js'
 import { createClaudeReplayFetch } from './claude-replay.js'
 import { finishClaudeStream } from './claude-stream.js'
 import { createClaudeToolNames } from './claude-tools.js'
@@ -12,7 +13,7 @@ const CLIENT_VERSION = '2.1.295'
 const USER_AGENT = `claude-cli/${CLIENT_VERSION} (external, sdk-cli)`
 const CLIENT_BETA = 'claude-code-20250219'
 const UPDATES_BETA = 'thinking-display-updates-2026-08-18'
-const THINKING_DISPLAY = Object.freeze({ 'claude-haiku-5-5': 'omitted', 'claude-sonnet-5-5': 'updates', 'claude-opus-5-5': 'updates', 'claude-fable-5-2': 'updates' })
+const THINKING_DISPLAY = Object.freeze(Object.fromEntries(CLAUDE_MODEL_IDS.map(id => [id, id === CLAUDE_HAIKU ? 'omitted' : 'updates'])))
 const IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 

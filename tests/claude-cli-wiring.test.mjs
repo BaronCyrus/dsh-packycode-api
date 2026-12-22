@@ -15,7 +15,7 @@ const FAKE_CLI = fileURLToPath(new URL('./fixtures/fake-claude-agent.mjs', impor
 const CC_KEY = 'sk-wiring-cc-key-AAAA'
 const SALE_KEY = 'sk-wiring-cc-sale-key-BBBB'
 const GROUPS = { [CC_KEY]: ['cc', 'codex'], [SALE_KEY]: ['cc-sale'] }
-const CLAUDE = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+const CLAUDE = ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']
 /** A DSH step always offers its tools; a request without any is no agent's step. */
 const TOOLS = [{ name: 'bash', description: 'Run a shell command.', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } }]
 
@@ -81,7 +81,7 @@ test('by group: a cc key\'s Claude turn runs through the Claude Code CLI, a cc-s
   await seen.handler('keys/add', { key: CC_KEY, label: 'cc' })
   await seen.handler('keys/add', { key: SALE_KEY, label: 'cc-sale' })
 
-  const viaCli = await turn(seen.adapter, 'claude-opus-5-5')
+  const viaCli = await turn(seen.adapter, 'claude-opus-5-6')
   assert.equal(viaCli.finish.kind, 'stop', JSON.stringify(viaCli.finish))
   assert.equal(viaCli.blocks().find(block => block.type === 'text').text, 'via cli')
   assert.deepEqual(httpKeys, [], 'the cc key never reached the HTTP route')
@@ -91,7 +91,7 @@ test('by group: a cc key\'s Claude turn runs through the Claude Code CLI, a cc-s
 
   const status = await seen.handler('status', {})
   await seen.handler('keys/select', { id: status.value.keys.find(key => key.label === 'cc-sale').id })
-  const viaHttp = await turn(seen.adapter, 'claude-opus-5-5')
+  const viaHttp = await turn(seen.adapter, 'claude-opus-5-6')
   assert.equal(viaHttp.blocks().find(block => block.type === 'text').text, 'via http')
   assert.deepEqual(httpKeys, [SALE_KEY])
 
@@ -151,7 +151,7 @@ test('a key whose groups cannot be read sends its Claude turns to the CLI; HTTP 
   t.after(async () => { for (const dispose of seen.disposers) await dispose() })
   await seen.handler('keys/add', { key: SALE_KEY, label: 'cc-sale' })
 
-  const unread = await turn(seen.adapter, 'claude-sonnet-5-5')
+  const unread = await turn(seen.adapter, 'claude-sonnet-5-6')
   assert.equal(unread.blocks().find(block => block.type === 'text').text, 'via cli')
   assert.deepEqual(httpKeys, [], 'a key that may be in cc never goes to HTTP blind')
   assert.equal((await log()).filter(entry => entry.kind === 'start').length, 1)
@@ -159,7 +159,7 @@ test('a key whose groups cannot be read sends its Claude turns to the CLI; HTTP 
   reading[SALE_KEY] = { single: 'cc-sale' }
   const groups = await seen.handler('groups', { force: true })
   assert.deepEqual(groups.value.keys.map(key => [key.groups, key.claudeTransport.transport]), [[['cc-sale'], 'http']])
-  const read = await turn(seen.adapter, 'claude-sonnet-5-5')
+  const read = await turn(seen.adapter, 'claude-sonnet-5-6')
   assert.equal(read.blocks().find(block => block.type === 'text').text, 'via http')
   assert.deepEqual(httpKeys, [SALE_KEY])
 })
@@ -189,10 +189,10 @@ test('single-group keys are read from the gateway\'s newer refusal (issue #3): c
 
   const groups = await seen.handler('groups', {})
   assert.deepEqual(groups.value.keys.map(key => [key.groups, key.claudeTransport.transport, key.claudeTransport.reason]), [[['cc'], 'cli', 'group'], [['cc-sale'], 'http', 'group']])
-  assert.equal((await turn(seen.adapter, 'claude-opus-5-5')).blocks().find(block => block.type === 'text').text, 'via cli')
+  assert.equal((await turn(seen.adapter, 'claude-opus-5-6')).blocks().find(block => block.type === 'text').text, 'via cli')
   const status = await seen.handler('status', {})
   await seen.handler('keys/select', { id: status.value.keys.find(key => key.label === 'cc-sale').id })
-  assert.equal((await turn(seen.adapter, 'claude-opus-5-5')).blocks().find(block => block.type === 'text').text, 'via http')
+  assert.equal((await turn(seen.adapter, 'claude-opus-5-6')).blocks().find(block => block.type === 'text').text, 'via http')
   assert.deepEqual(httpKeys, [SALE_KEY])
   assert.equal((await log()).filter(entry => entry.kind === 'start').length, 1)
 })
@@ -216,7 +216,7 @@ function desktopContext({ planActive = false } = {}) {
       on: () => () => {},
     },
   }
-  const state = { planActive, model: 'claude-opus-5-5', preset: 'workspace-write' }
+  const state = { planActive, model: 'claude-opus-5-6', preset: 'workspace-write' }
   const services = {
     agents: { currentInitiator: () => agent },
     sessionProjections: { stateOf: (_session, key) => (key === 'modelSelection' ? { pending: { provider: 'packycode', model: state.model }, lastUsed: null } : undefined) },
@@ -228,9 +228,9 @@ function desktopContext({ planActive = false } = {}) {
   ctx.on = (name, listener) => { (listeners[name] ??= []).push(listener); return () => {} }
   const emit = (name, ...args) => { for (const listener of listeners[name] ?? []) listener(...args) }
   const run = async () => {
-    const prepared = await seen.adapter.prepareCall('packycode', 'claude-opus-5-5')
+    const prepared = await seen.adapter.prepareCall('packycode', 'claude-opus-5-6')
     const result = new BlockAssembler()
-    for await (const chunk of prepared.stream({ provider: 'packycode', model: 'claude-opus-5-5', sessionId: agent.id, reasoningEffort: 'high', tools: TOOLS, messages: [createUserMessage({ content: [{ type: 'text', text: '加 median' }], source: { kind: 'user' } })] })) result.push(chunk)
+    for await (const chunk of prepared.stream({ provider: 'packycode', model: 'claude-opus-5-6', sessionId: agent.id, reasoningEffort: 'high', tools: TOOLS, messages: [createUserMessage({ content: [{ type: 'text', text: '加 median' }], source: { kind: 'user' } })] })) result.push(chunk)
     return result
   }
   return { ctx, seen, agent, tools, state, emit, run, turnStart: () => emit('session/event', session, { type: 'turn/start', data: { turn: 1 } }), turnEnd: () => emit('session/event', session, { type: 'turn/end', data: { turn: 1 } }) }
@@ -249,7 +249,7 @@ test('the session model API decides the turn before the legacy projection or age
   desktop.turnEnd()
   assert.equal(desktop.tools.has('codex_cli'), false)
   desktop.state.model = 'gpt-6.2-sol'
-  model = 'claude-opus-5-5'
+  model = 'claude-opus-5-6'
   desktop.turnStart()
   assert.ok(desktop.tools.has('claude_code'))
   assert.equal(desktop.tools.has('codex_cli'), false)
@@ -380,19 +380,19 @@ test('a turn that starts on the CLI ends there, even when the reading arrives du
   assert.equal((await desktop.run()).blocks().find(block => block.type === 'text').text, 'via cli')
   assert.deepEqual(httpKeys, [], 'the reading came in during the turn, which stayed on the CLI')
   const activity = (model, sessionId = desktop.agent.id) => desktop.seen.handler('conversation/activity', { sessionId, model }).then(reply => reply.value)
-  const { selection } = await activity('claude-opus-5-5')
+  const { selection } = await activity('claude-opus-5-6')
   assert.equal(selection.transport, 'cli', 'the composer shows the actual pinned turn route')
   assert.ok(selection.keyId)
-  assert.deepEqual(await activity('claude-opus-5-5', 'another-session'), {})
-  assert.deepEqual(await activity('claude-sonnet-5-5'), {})
+  assert.deepEqual(await activity('claude-opus-5-6', 'another-session'), {})
+  assert.deepEqual(await activity('claude-sonnet-5-6'), {})
   desktop.turnEnd()
-  assert.deepEqual(await activity('claude-opus-5-5'), {})
+  assert.deepEqual(await activity('claude-opus-5-6'), {})
 
   desktop.turnStart()
   assert.equal(desktop.tools.has('claude_code'), false, 'an HTTP turn is not offered the mirror tool')
   assert.equal((await desktop.run()).blocks().find(block => block.type === 'text').text, 'via http')
   assert.deepEqual(httpKeys, [SALE_KEY])
-  assert.deepEqual((await activity('claude-opus-5-5')).selection, { keyId: selection.keyId, transport: 'http', groupsKnown: true })
+  assert.deepEqual((await activity('claude-opus-5-6')).selection, { keyId: selection.keyId, transport: 'http', groupsKnown: true })
   desktop.turnEnd()
   assert.equal((await log()).filter(entry => entry.kind === 'start').length, 1)
 })

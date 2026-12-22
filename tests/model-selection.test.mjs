@@ -107,7 +107,7 @@ for (const generation of ['0.1', '0.2']) {
     const hidden = await seen.adapter.resolveModel('packycode', 'gpt-6.2-sol')
     assert.equal(hidden.id, 'gpt-6.2-sol')
     assert.equal((await seen.adapter.prepareCall('packycode', 'gpt-6.2-sol')).model.id, 'gpt-6.2-sol')
-    assert.equal((await seen.adapter.resolveModel('packycode', 'claude-opus-5-5')).id, 'claude-opus-5-5')
+    assert.equal((await seen.adapter.resolveModel('packycode', 'claude-opus-5-6')).id, 'claude-opus-5-6')
 
     await seen.handler('models/update', { selectedIds: [] })
     assert.deepEqual(await seen.adapter.listModels('packycode'), [], 'Select none must not revert to all')

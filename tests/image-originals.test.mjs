@@ -25,7 +25,7 @@ async function fixture(t, protocol = 'native') {
   const event = protocol === 'native' ? { type: 'tool/result', data: { meta: { kind: 'packycode-image' },
     message: { source: { kind: 'tool', callId: 'generated' }, content } } }
     : protocol === 'ptc' ? { type: 'tool/ptc-dispatch', data: { name: 'packycode_image_generate', subCallId: 'nested', isError: false, content } }
-      : { type: 'assistant/message', seq: 3, data: { message: { source: { kind: 'model', provider: 'packycode', model: 'claude-opus-5-5' },
+      : { type: 'assistant/message', seq: 3, data: { message: { source: { kind: 'model', provider: 'packycode', model: 'claude-opus-5-6' },
         content: [{ type: 'thinking', text: `▸ 图片已保存：gpt-image-2\n原图：${localPath}\n` }, image] } } }
   const events = [event]
   const reader = createImageOriginalReader({ imageDirectory: directory, getSessionEvents: async id => id === request.sessionId ? events : [] })

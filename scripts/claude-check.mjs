@@ -11,12 +11,13 @@ import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BlockAssembler, createUserMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { redactSecrets } from '../src/secret-redactor.js'
+import { CLAUDE_HAIKU, CLAUDE_MODEL_IDS } from '../src/claude-models.js'
 import { dshTitleRequest } from '../tests/fixtures/dsh-session-title.mjs'
 import { readStoredKey } from './stored-key.mjs'
 import { createVisionFixture } from './vision-fixture.mjs'
 import { CLAUDE_SCENARIO_VERSION, createBusinessScenario, matchesBusinessAnswer, matchesPlan, PLAN_POLICY } from './claude-scenarios.mjs'
 
-export const CLAUDE_MODELS = Object.freeze(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])
+export const CLAUDE_MODELS = CLAUDE_MODEL_IDS
 export const CLAUDE_CHECK_KINDS = Object.freeze(['text', 'tool', 'image', 'title', 'plan'])
 const BASE_SYSTEM = 'You are an assistant inside DeepSeek Harness. Follow the user request using only the supplied DSH tools.'
 
@@ -144,7 +145,7 @@ export async function createClaudeCheck({ key, sessionId = randomUUID(), timeout
         if (result.finish?.kind !== 'stop') throw new Error(`Unexpected finish: ${result.finish?.kind}`)
         if (!matchesBusinessAnswer(scenario, answer)) throw new Error('The business answer did not match the supplied records')
         if (kind === 'title') {
-          if (requests.at(-1).model !== 'claude-haiku-5-5') throw new Error('Claude title did not use Haiku')
+          if (requests.at(-1).model !== CLAUDE_HAIKU) throw new Error('Claude title did not use Haiku')
         }
         const observed = requests.slice(firstRequest)
         return { ...identity, ok: true, recovered: observed.some(request => request.status >= 400 || request.error !== undefined || request.streamError !== undefined), answer: scrub(answer), toolCalls, durationMs: Date.now() - started, requests: observed }
