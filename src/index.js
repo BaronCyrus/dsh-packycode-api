@@ -766,6 +766,9 @@ export {
   SETTINGS_NAMESPACE,
 } from './constants.js'
 export {
+  classifyAnthropicPolicy,
+  explainAnthropicPolicyFailure,
+  CONTENT_POLICY_CODE,
   classifyClientPolicy,
   classifyCliOutdated,
   classifyCliUnavailable,

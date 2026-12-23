@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createCodexUsageMeter } from '../src/codex-turn.js'
+import { createCodexUsageMeter, startCodexTurn } from '../src/codex-turn.js'
+
+test('native receipt diagnostics include anonymous items while repeated identified completions count once', async () => {
+  const turn = startCodexTurn({
+    signal: new AbortController().signal, access: { receipt: () => ({ id: 'shown' }) },
+    cli: { async prompt(_, { notify }) {
+      for (const id of ['first', 'first', undefined, undefined]) notify('item/completed', {
+        turnId: 'turn', item: { id, type: 'commandExecution', status: 'completed', exitCode: 0 },
+      })
+    } },
+  })
+  let delivered = 0
+  while ((await turn.deliver({})).ticket) delivered++
+  assert.equal(delivered, 3)
+  assert.equal(turn.toolCount, delivered)
+})
 
 const sample = n => ({
   inputTokens: n * 60_000, cachedInputTokens: n * 48_000, cacheWriteInputTokens: n * 2_000,

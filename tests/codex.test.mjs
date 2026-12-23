@@ -250,6 +250,26 @@ test('a recovered native error has an independent redacted counter, with no extr
   assert.ok(!JSON.stringify(report).includes(key))
 })
 
+test('DSH 0.2 string reminders do not hide a first prompt or a follow-up after a model change', async t => {
+  const { step, adapter } = await setup(t)
+  const astra = 'gpt-6.3-astra'
+  const prepared = await adapter.prepareCall('packycode', astra)
+  const wrapped = text => '<system-reminder>\n' + text + '\n</system-reminder>'
+  const messages = [
+    user(wrapped('private AGENTS.md'), 'agent-instructions'),
+    user('private environment', 'runtime-context'),
+    user(wrapped('private catalog'), 'skill-catalog'),
+    user('private clock', 'time-context'),
+    user('hello'),
+  ]
+  const first = await step(messages, { model: astra }, prepared)
+  assert.deepEqual(data(first).input, [{ type: 'text', text: 'hello' }])
+  messages.push(first.message(), user('[model changed: Astra]', 'model-selection'),
+    user('new private clock', 'time-context'), user(wrapped('literal user input')))
+  const followUp = await step(messages, { model: astra }, prepared)
+  assert.deepEqual(data(followUp).input, [{ type: 'text', text: wrapped('literal user input') }])
+})
+
 test('the selected key, real workspace, provider, effort and Fast stay in the isolated native thread', async t => {
   const { step, http, cwd, state, ring } = await setup(t)
   const original = [process.env.OPENAI_API_KEY, process.env.PACKY_CODE_API_KEY]

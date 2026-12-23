@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createClaudeReplayFetch } from '../src/claude-replay.js'
 import { createPackyCodeProvider } from '../src/provider.js'
 import { hostProvider } from './helpers.mjs'
-import { anthropicStream } from './fixtures/anthropic.mjs'
+import { anthropicStream, POLICY_REFUSAL } from './fixtures/anthropic.mjs'
 
 const KEY = 'sk-haiku-replay-fixture-not-a-real-key'
 const ANOMALY = 'We have detected an anomaly in your client. Please use the standard Claude Code client. (request_ori_id: fixture-origin)'
@@ -44,6 +44,14 @@ for (const modelId of ['claude-haiku-5-5', 'claude-sonnet-5-6']) test(`${modelId
   assert.equal(result.stopReason, 'error')
   assert.equal(requests.length, 2)
   assert.match(result.errorMessage, /anomaly/iu)
+})
+
+test('an explicit content refusal never enters the client-anomaly replay path', async t => {
+  const { result, requests } = await run(t, () => Response.json({
+    error: { type: 'packy_api_error', message: POLICY_REFUSAL + ' ' + ANOMALY },
+  }, { status: 403 }))
+  assert.equal(result.stopReason, 'error')
+  assert.equal(requests.length, 1)
 })
 
 test('Haiku tool requests replay the captured false test-message refusal once without changing the request', async t => {

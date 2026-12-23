@@ -20,11 +20,13 @@ import { HY4_MODEL_ID, withHy4Identity } from './hy4-identity.js'
 import { redactSecrets } from './secret-redactor.js'
 import {
   CLI_MARK,
+  classifyAnthropicPolicy,
   classifyCliOutdated,
   classifyCliUnavailable,
   classifyClientPolicy,
   classifyGatewayFailure,
   classifyTestMessagePolicy,
+  explainAnthropicPolicyFailure,
   explainCliClientPolicyFailure,
   explainCliOutdated,
   explainCliStartupFailure,
@@ -41,6 +43,7 @@ const TERMINAL_EVENTS = new Set(['error', 'done'])
  * Each carries no status token, so DSH shows it once instead of retrying.
  */
 function explainFinalFailure(text) {
+  if (classifyAnthropicPolicy(text)) return explainAnthropicPolicyFailure(text)
   const startup = explainCliStartupFailure(text)
   if (startup !== undefined) return startup
   if (classifyCliUnavailable(text)) return explainCliUnavailable(text)

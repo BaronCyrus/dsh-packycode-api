@@ -6,7 +6,7 @@ import { createRouteAdapter } from '../src/route.js'
 import { PackyCodeKeyRing } from '../src/key-ring.js'
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
 import { fakeCredentials, hostProvider } from './helpers.mjs'
-import { anthropicStream } from './fixtures/anthropic.mjs'
+import { anthropicStream, POLICY_REFUSAL } from './fixtures/anthropic.mjs'
 import { dshTitleRequest } from './fixtures/dsh-session-title.mjs'
 
 const KEY = 'sk-native-fixture-not-a-real-key'
@@ -155,6 +155,28 @@ test('the gateway test-message refusal has its own non-key category on direct an
   }
   assert.equal(requests.length, 2, 'the policy must not cause automatic retries')
   assert.deepEqual(failures, [], 'the refusal must not disable or rotate the key')
+  assert.equal((await ring.activeKey()).key, KEY)
+})
+
+test('a Claude policy refusal after streaming write arguments cannot complete or retry that tool step', async t => {
+  const requests = capture(t, ({ body }) => anthropicStream(body.model, {
+    type: 'tool_use', id: 'tool_write', name: body.tools[0].name, input: { text: 'private content' },
+  }, POLICY_REFUSAL + ' ' + KEY))
+  const { turn, adapter, failures, ring } = await route()
+  const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Update the file.' }] })]
+  const tools = [{ name: 'write', description: 'Write text', parameters: { type: 'object', properties: { text: { type: 'string' } } } }]
+  for (const prepared of [true, false]) {
+    const result = await turn(messages, { model: 'claude-opus-5-6', tools }, prepared)
+    assert.equal(result.blocks().find(block => block.type === 'tool-call')?.name, 'write')
+    assert.equal(result.finish.kind, 'error')
+    const { code, message } = result.finish.failure
+    assert.equal(code, 'UPSTREAM_CONTENT_POLICY')
+    assert.ok(!adapter.providerRetryPolicy('packycode').retryableCodes.includes(code))
+    assert.match(message, /Anthropic.*复制模型输出.*工具回执/u)
+    assert.doesNotMatch(message, /private content|sk-native-fixture/u)
+  }
+  assert.equal(requests.length, 2)
+  assert.deepEqual(failures, [])
   assert.equal((await ring.activeKey()).key, KEY)
 })
 

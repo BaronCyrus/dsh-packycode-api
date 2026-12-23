@@ -29,6 +29,24 @@ const INVALID_KEY_STATUS = /\b401\b/
  */
 const CLIENT_POLICY_WORDING = /only accessible via the official|only accepts requests from the official|official\s+claude(?:\s+code)?\s+cli|官方\s*claude(?:\s*code)?\s*cli|请使用标准\s*codex\s*客户端|客户端存在异常|二次分发|API\s*转接/iu
 
+/** A terminal Messages refusal can follow streamed tool arguments. The
+ * gateway can also relay the same explanation inside an HTTP error. */
+export const CONTENT_POLICY_CODE = 'UPSTREAM_CONTENT_POLICY'
+const CONTENT_POLICY_PREFIX = `[${CONTENT_POLICY_CODE}]`
+
+export function classifyAnthropicPolicy(message) {
+  return typeof message === 'string' && (message.startsWith(CONTENT_POLICY_PREFIX)
+    || /\brequest was blocked as it seems to violate Anthropic['’]s Terms of Service\b/iu.test(message))
+}
+
+export function explainAnthropicPolicyFailure(message) {
+  const specific = /reverse engineering or duplicating model outputs/iu.test(message)
+  const reason = specific ? '，提示可能涉及逆向工程或复制模型输出' : ''
+  const detail = specific ? ' (possible reverse engineering or duplication of model outputs)' : ''
+  return `${CONTENT_POLICY_PREFIX} 上游根据 Anthropic 服务条款拒绝了请求${reason}。已停止自动重试。请先核对工具回执和工作区，流式参数不能证明工具已执行。`
+    + ` / Upstream refusal under Anthropic’s Terms of Service${detail}. Check tool results and the workspace before continuing.`
+}
+
 /** A content-policy refusal observed on an already-authorized request. */
 export const TEST_MESSAGE_POLICY_CODE = 'GATEWAY_TEST_MESSAGE'
 const TEST_MESSAGE_PREFIX = `[${TEST_MESSAGE_POLICY_CODE}]`
@@ -129,7 +147,7 @@ export function classifyUpstreamStreamInterruption(message) {
 export function classifyGatewayFailure(message) {
   const text = typeof message === 'string' ? message : ''
   if (text === '') return undefined
-  if (classifyClientPolicy(text) || classifyTestMessagePolicy(text)) return undefined
+  if (classifyAnthropicPolicy(text) || classifyClientPolicy(text) || classifyTestMessagePolicy(text)) return undefined
   if (QUOTA_WORDING.test(text)) return QUOTA_FAILURE
   if (INVALID_KEY_WORDING.test(text)) return INVALID_KEY_FAILURE
   if (INVALID_KEY_STATUS.test(text)) return INVALID_KEY_FAILURE

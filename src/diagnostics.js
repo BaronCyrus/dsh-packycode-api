@@ -48,9 +48,23 @@ export function safeMessage(text, secrets) {
   return safe.length > MESSAGE_CHARS ? `${safe.slice(0, MESSAGE_CHARS)}…` : safe
 }
 
+// A response header can contain arbitrary text or an echoed credential.
+// Keep only gateway ULIDs and Anthropic request IDs from the host's fields.
+function requestIdOf(value, secrets) {
+  if (typeof value !== 'string' || !/^(?:[0-7][0-9A-HJKMNP-TV-Z]{25}|req_[a-zA-Z0-9]{16,64})$/u.test(value)) return
+  if (secrets.some(secret => secret && (secret.includes(value) || value.includes(secret)))) return
+  return value
+}
+
 function failureOf(reason, secrets) {
   const failure = reason?.failure ?? reason?.error
-  return failure === undefined ? {} : { code: word(failure.code), message: safeMessage(failure.message, secrets) }
+  if (!failure) return {}
+  const { status } = failure
+  return {
+    code: word(failure.code), message: safeMessage(failure.message, secrets),
+    status: Number.isInteger(status) && status >= 400 && status < 600 ? status : undefined,
+    requestId: requestIdOf(failure.requestId, secrets),
+  }
 }
 
 /** Use the final usage sample, including on attempts rejected at settlement. */
@@ -78,6 +92,9 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
   const turnEnds = []
   const retries = []
   const attempts = []
+  // One DSH turn may span several native prompts. Count persisted results
+  // only, never a streamed tool proposal or an unfulfilled tool/call.
+  const turnTools = new Map()
   let turns = 0
   let compactions = 0
   for (const event of events ?? []) {
@@ -106,6 +123,11 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
         finish: word(chunks.find(chunk => chunk.type === 'finish')?.reason?.kind) ?? 'none',
         ...stepUsage(data, chunks),
       }))
+    } else if (type === 'tool/result' && Number.isSafeInteger(data.turn)) {
+      const counts = turnTools.get(data.turn) ?? { toolResults: 0, codexReceipts: 0 }
+      counts.toolResults++
+      if (data.meta?.kind === 'codex-activity') counts.codexReceipts++
+      turnTools.set(data.turn, counts)
     } else if (type === 'assistant/attempt') {
       const chunks = chunksOf(data.stream)
       const finish = chunks.findLast(chunk => chunk.type === 'finish')
@@ -113,7 +135,7 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
       attempts.push(compact({
         turn: finite(data.turn), step: finite(data.step), time: iso(event.time), finish: word(finish?.reason?.kind),
         recordedStopReason: ['stop', 'length', 'toolUse', 'aborted', 'error'].includes(stop) ? stop : undefined,
-        ...stepUsage(data, chunks), ...failureOf(finish?.reason, secrets),
+        ...stepUsage(data, chunks), ...turnTools.get(data.turn), ...failureOf(finish?.reason, secrets),
       }))
     } else if (type === 'llm/retry') {
       retries.push(compact({
@@ -126,7 +148,11 @@ export function summarizeSessionEvents(events, { secrets = [] } = {}) {
         ...failureOf({ failure: data.failure }, secrets),
       }))
     } else if (type === 'turn/end') {
-      turnEnds.push(compact({ turn: finite(data.turn), time: iso(event.time), kind: word(data.reason?.kind), ...failureOf(data.reason, secrets) }))
+      turnEnds.push(compact({
+        turn: finite(data.turn), time: iso(event.time), kind: word(data.reason?.kind),
+        ...turnTools.get(data.turn), ...failureOf(data.reason, secrets),
+      }))
+      turnTools.delete(data.turn)
     }
   }
   const truncated = steps.filter(step => step.finish === 'max-tokens')

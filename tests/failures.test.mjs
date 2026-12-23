@@ -7,13 +7,16 @@ import {
   CLIENT_POLICY_FAILURE,
   INVALID_KEY_FAILURE,
   QUOTA_FAILURE,
+  classifyAnthropicPolicy,
   classifyClientPolicy,
   classifyGatewayFailure,
   classifyTestMessagePolicy,
+  explainAnthropicPolicyFailure,
   explainTestMessagePolicyFailure,
   explainClientPolicyFailure,
   normalizeFailureMessage,
 } from '../src/failures.js'
+import { POLICY_REFUSAL } from './fixtures/anthropic.mjs'
 
 const AUTH_STATUS = /\b(?:401|403)\b/u
 /** Every wording the harness routes somewhere other than a plain failure. */
@@ -27,6 +30,19 @@ const OTHER_CLASSES = [
   /stream ended (?:before|without)\b/iu,
   /\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|\bterminated\b|premature close/iu,
 ]
+
+test('only the explicit Anthropic policy refusal takes precedence over HTTP and key wording', () => {
+  const explained = explainAnthropicPolicyFailure()
+  for (const text of [POLICY_REFUSAL, '401 ' + POLICY_REFUSAL.replace("'", '’'), explained]) {
+    assert.equal(classifyAnthropicPolicy(text), true)
+    assert.equal(classifyGatewayFailure(text), undefined)
+  }
+  for (const pattern of OTHER_CLASSES) assert.equal(pattern.test(explained), false)
+  for (const text of [undefined, '403 Forbidden', 'This request was blocked', 'Anthropic’s Terms of Service',
+    'The model refused to complete the request', '401 invalid API key', 'stream was interrupted']) {
+    assert.equal(classifyAnthropicPolicy(text), false)
+  }
+})
 
 test('the already-authorized test-message refusal is a narrow content-policy category', () => {
   const raw = "403 Your client is already connected and authorized. Please use it normally. There is no need to send test messages such as 'hi' or 'hello' to verify the connection."

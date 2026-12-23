@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.17
+
+- Restore first messages and model switches on the Codex CLI route with DSH 0.2 string reminders ([#16](https://github.com/BaronCyrus/dsh-packycode-api/issues/16)). Codex and Gemini use the original DSH source to select text and match only rows with active image attachments to prepared previews.
+- Report the explicit Anthropic Terms of Service refusal as `UPSTREAM_CONTENT_POLICY`, including after streamed tool arguments ([#15](https://github.com/BaronCyrus/dsh-packycode-api/issues/15)). Keep the key active, stop automatic retries, and include recognized request IDs and HTTP error statuses in diagnostics when supplied by DSH.
+- Distinguish receipts for a single Codex prompt from tool results recorded over a DSH turn ([#14](https://github.com/BaronCyrus/dsh-packycode-api/issues/14)). Count anonymous Codex completions, deduplicate identified completions and preserve the existing safeguards against replay after tool use.
+
 ## 1.8.16
 
 - Replace Claude Opus 5.5 and Sonnet 5.5 with Opus 5.6 and Sonnet 5.6. Existing sessions using either older model need a new selection in the model picker. Claude titles still use Haiku 5.5.

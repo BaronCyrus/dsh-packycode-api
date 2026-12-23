@@ -47,6 +47,41 @@ test('the summary keeps settings and numbers and nothing a user wrote', () => {
   assert.ok(summary.failedAttempts[0].message.length <= 161 && summary.failedAttempts[0].message.endsWith('…'), 'long errors are shortened')
 })
 
+test('DSH turn totals count only persisted results and distinguish Codex receipts from other tools', () => {
+  const result = (turn, kind) => ({ type: 'tool/result', data: { turn, meta: { kind, cwd: PATH }, message: { content: PROMPT } } })
+  const attempt = turn => ({ type: 'assistant/attempt', data: { turn, stream: [
+    chunk({ type: 'tool-call', name: 'write', arguments: PROMPT }),
+    chunk({ type: 'finish', reason: { kind: 'error' } }),
+  ] } })
+  const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'error' } } })
+  const summary = summarizeSessionEvents([
+    ...Array.from({ length: 12 }, () => result(1, 'codex-activity')), attempt(1),
+    ...Array.from({ length: 9 }, () => result(1, 'codex-activity')),
+    result(1, 'packycode-image'), { type: 'tool/call', data: { turn: 1, name: 'codex_cli' } }, end(1),
+    ...Array.from({ length: 7 }, () => result(2)), attempt(2), end(2), end(3),
+  ])
+  const counts = records => records.map(row => [row.turn, row.toolResults, row.codexReceipts])
+  assert.deepEqual(counts(summary.failedAttempts), [[1, 12, 12], [2, 7, 0]])
+  assert.deepEqual(counts(summary.turnEnds), [[1, 22, 21], [2, 7, 0], [3, undefined, undefined]])
+  assert.ok(!JSON.stringify(summary).includes(PATH))
+  assert.ok(!JSON.stringify(summary).includes(PROMPT))
+})
+
+test('diagnostics keep only validated HTTP failure status and non-secret upstream request IDs', () => {
+  const id = '01M4Q6FJ05BX8Z4SWZ01RXSNSS'
+  const anthropic = 'req_011CSAMPLE0123456789ABCD'
+  const refused = (status, requestId) => ({ type: 'assistant/attempt', data: { turn: 1, stream: [
+    chunk({ type: 'finish', reason: { kind: 'error', failure: { code: 'UPSTREAM_CONTENT_POLICY', status, requestId } } }),
+  ] } })
+  const { failedAttempts } = summarizeSessionEvents([
+    refused(403, id), refused(undefined, anthropic), refused(200, PATH), refused('403', KEY),
+    refused(503, 'req_SECRET0123456789ABCD'), refused(600, 'req_1234567890123456'),
+  ], { secrets: [KEY, 'SECRET0123456789ABCD', 'prefix-req_1234567890123456'] })
+  assert.deepEqual(failedAttempts.map(row => [row.status, row.requestId]), [
+    [403, id], [undefined, anthropic], [undefined, undefined], [undefined, undefined], [503, undefined], [undefined, undefined],
+  ])
+})
+
 test('an adapter-supplied output ceiling is marked as such', () => {
   const summary = summarizeSessionEvents([
     { type: 'request/header', time: 1, data: { reason: 'change', header: { config: { provider: 'deepseek-official', model: 'deepseek-flash', maxTokens: 256000 }, adapterDefaults: { maxTokens: true } } } },

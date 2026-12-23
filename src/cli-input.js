@@ -17,19 +17,52 @@ function goalBlocks(message) {
   return [{ type: 'text', text: 'Continue working toward this user goal.\n' + objective }]
 }
 
+// DSH 0.2 flattens text-only users to strings. Both a real user and an
+// injected system update can then look like a <system-reminder>. Only
+// previews need pi-ai data. Match image-bearing rows before filtering out
+// internal sources so their images cannot shift onto another user's turn.
+function imageRows(messages) {
+  const rows = []
+  for (const message of messages) {
+    if (message.role !== 'user' || !Array.isArray(message.content)) continue
+    const images = message.content.filter(block => block.type === 'image' && !block.offloaded)
+    if (images.length) rows.push({ message, images })
+  }
+  return rows
+}
+
+// Newer hosts identify the original attachment immediately before its
+// resized preview. Reject a conflicting identity even when row sizes agree.
+function previewId(content, image) {
+  const hint = content[content.indexOf(image) - 1]
+  if (hint?.type === 'text') return /^Image (?:".*" \()?(sha256:[a-f0-9]{64})\)?; request preview \d+x\d+px\./u.exec(hint.text)?.[1]
+}
+
+function preparedImages(messages, context, client) {
+  const sources = imageRows(messages)
+  const previews = imageRows(context.messages)
+  const matched = new Map()
+  for (let i = 0; i < Math.max(sources.length, previews.length); i++) {
+    const source = sources[i], preview = previews[i]
+    if (source?.images.length !== preview?.images.length) {
+      throw new Error(`Could not match ${client} images in row ${i + 1} (DSH ${source?.images.length ?? 0}, pi-ai ${preview?.images.length ?? 0}).`)
+    }
+    for (const [index, image] of preview.images.entries()) {
+      const id = previewId(preview.message.content, image)
+      if (id && id !== source.images[index].attachment?.attachmentId) {
+        throw new Error(`Could not match the ${client} image in row ${i + 1} to its DSH attachment.`)
+      }
+    }
+    matched.set(source.message, preview.images)
+  }
+  return matched
+}
+
 /** Use DSH's source identities and pi-ai's prepared image bytes, never DSH's agent instructions or tools. */
 export function conversationInput(context, request, client = 'Antigravity') {
   const messages = request?.messages
   if (!Array.isArray(messages)) throw new Error(`${client} requires the DSH conversation input.`)
-  // DSH 0.3 renders a mid-conversation system prompt change (for example
-  // entering plan mode) as a string user reminder on Responses routes.
-  // Real DSH user messages have block arrays, even when the person wrote
-  // literal <system-reminder> text. Never let these extra rows shift images.
-  const users = context.messages.filter(item => item.role === 'user' &&
-    !(typeof item.content === 'string' && item.content.startsWith('<system-reminder>\n')
-      && item.content.endsWith('\n</system-reminder>')))
-  if (users.length !== messages.filter(item => item.role === 'user').length) throw new Error(`Could not match the ${client} input to its DSH source.`)
-  let index = 0
+  const previews = preparedImages(messages, context, client)
   const history = []
   for (const message of messages) {
     if (message.role === 'assistant') {
@@ -39,7 +72,6 @@ export function conversationInput(context, request, client = 'Antigravity') {
       continue
     }
     if (message.role !== 'user') continue
-    const prepared = users[index++].content
     if (request.purpose !== 'session-title') {
       const source = message.source?.kind
       if (source === 'compact-checkpoint') {
@@ -53,14 +85,13 @@ export function conversationInput(context, request, client = 'Antigravity') {
         continue
       }
     }
-    const pictures = Array.isArray(prepared) ? prepared.filter(part => part.type === 'image') : []
+    const pictures = previews.get(message) ?? []
     let picture = 0
     const blocks = []
     for (const block of message.content) {
       if (block.type === 'text' && block.text) blocks.push({ type: 'text', text: block.text })
       if (block.type === 'image' && !block.offloaded) {
         const part = pictures[picture++]
-        if (!part) throw new Error(`${client} could not resolve the attached image.`)
         blocks.push({ type: 'image', data: part.data, mimeType: part.mimeType })
       }
     }

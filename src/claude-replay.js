@@ -1,7 +1,7 @@
 /** Bounded replay for the gateway's captured, inconsistent tool-request checks. */
 import { setTimeout as delay } from 'node:timers/promises'
 import { CLAUDE_HAIKU, CLAUDE_SONNET } from './claude-models.js'
-import { classifyTestMessagePolicy } from './failures.js'
+import { classifyAnthropicPolicy, classifyTestMessagePolicy } from './failures.js'
 
 const MAX_ERROR_BYTES = 16 * 1024
 const ANOMALY = /我们检测到您的客户端存在异常|We have detected an anomaly in your client/iu
@@ -32,6 +32,7 @@ async function isReplayableRefusal(response, { allowTestMessage }) {
       chunks.push(item.value)
     }
     const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (classifyAnthropicPolicy(value?.error?.message)) return false
     return (value?.error?.type === 'packy_api_error' && ANOMALY.test(value.error.message) && STANDARD_CLIENT.test(value.error.message))
       || (allowTestMessage && value?.error?.type === 'packy_<nil>' && classifyTestMessagePolicy(value.error.message))
   } catch {

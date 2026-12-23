@@ -17,8 +17,8 @@ import { codexContinuation } from './codex-transport.js'
 import { forwardedUserText } from './claude-user-text.js'
 import { DEFAULT_REASONING_LEVEL, DISPLAY_NAME, PLUGIN_ID, PROVIDER } from './constants.js'
 import {
-  classifyTestMessagePolicy, classifyUpstreamServerError, classifyUpstreamStreamInterruption,
-  INVALID_KEY_FAILURE, QUOTA_FAILURE, TEST_MESSAGE_POLICY_CODE,
+  classifyAnthropicPolicy, classifyTestMessagePolicy, classifyUpstreamServerError, classifyUpstreamStreamInterruption,
+  CONTENT_POLICY_CODE, INVALID_KEY_FAILURE, QUOTA_FAILURE, TEST_MESSAGE_POLICY_CODE,
 } from './failures.js'
 import { GPT_TITLE, isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { gptContextLimit } from './gpt-settings.js'
@@ -126,7 +126,8 @@ async function* classifyRouteFailures(stream, failureCodes, delivery) {
       continue
     }
     let code = failureCodes.get(failure.message)
-    if (classifyTestMessagePolicy(failure.message)) code = TEST_MESSAGE_POLICY_CODE
+    if (classifyAnthropicPolicy(failure.message)) code = CONTENT_POLICY_CODE
+    else if (classifyTestMessagePolicy(failure.message)) code = TEST_MESSAGE_POLICY_CODE
     else if (code === undefined && failure.code === 'PI_AI_ERROR') {
       if (classifyUpstreamStreamInterruption(failure.message)) code = 'TRANSPORT'
       else if (classifyUpstreamServerError(failure.message)) code = 'SERVER'

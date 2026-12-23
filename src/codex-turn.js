@@ -145,7 +145,8 @@ export function codexOutput(stream, model, apiKey) {
 export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, serviceTier, dispose, meter, lateCount, mayContinue, imageTool }) {
   const items = new Map()
   const streamed = new Set()
-  const receipts = new Set()
+  const receiptIds = new Set()
+  let toolCount = 0
   const imageCalls = new Set()
   let pendingImage, imageFailed = false, imageSaved = false
   const clean = text => redactSecrets(text, [apiKey])
@@ -223,8 +224,10 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
       if (isCodexAction(item.type)) {
         ranTool = true
         const receiptId = JSON.stringify([params.turnId, item.id])
-        if (item.id && receipts.has(receiptId)) return
-        if (item.id) receipts.add(receiptId)
+        if (item.id && receiptIds.has(receiptId)) return
+        if (item.id) receiptIds.add(receiptId)
+        // An item without an ID still produces a receipt and cannot be deduplicated.
+        toolCount++
         activity('receipt')
         const succeeded = item.status === 'completed' && (item.type !== 'commandExecution' || item.exitCode === 0)
         if (succeeded) completedAction = true
@@ -272,7 +275,7 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
     get lastActivity() { return lastActivity },
     get nativeIdleMs() { return lastActivityAt === undefined ? undefined : Math.max(0, Date.now() - lastActivityAt) },
     get completedAction() { return completedAction },
-    get toolCount() { return receipts.size },
+    get toolCount() { return toolCount },
     get imageSaved() { return imageSaved },
     get waitingForImage() { return !!pendingImage },
     finishImage(receipt, context) {
@@ -308,7 +311,7 @@ export function startCodexTurn({ cli, blocks, access, signal, apiKey, effort, se
           const id = CODEX_CALL_PREFIX + randomUUID()
           pendingImage = { id, resolve: event.resolve }
           ranTool = true
-          receipts.add(id)
+          toolCount++
           activity('receipt')
           lastProgress = Date.now()
           return { ticket: { id, name: IMAGE_TOOL_NAME, args } }

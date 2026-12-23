@@ -16,6 +16,7 @@ import {
 import manifest from '../package.json' with { type: 'json' }
 import compatibility from '../compatibility.json' with { type: 'json' }
 import { createVisionFixture } from '../scripts/vision-fixture.mjs'
+import { anthropicStream, POLICY_REFUSAL } from './fixtures/anthropic.mjs'
 import { messageItem, responsesStream } from './fixtures/responses.mjs'
 import { fakeCredentials } from './helpers.mjs'
 
@@ -398,6 +399,29 @@ test(`DSH ${runtimeVersion} preserves gateway distinctions and the original HTTP
     assert.equal(failure.providerRetryAfterMs, 2000)
     assert.deepEqual(failed.splice(0), expected)
   }
+})
+
+test(`DSH ${runtimeVersion} preserves Claude policy refusals and request IDs for SSE and HTTP responses`, async t => {
+  const { llm, failed } = await route(t)
+  const id = '01M4Q6FJ05BX8Z4SWZ01RXSNSS'
+  const model = 'claude-opus-5-6'
+  const streamed = anthropicStream(model, { type: 'text', text: 'partial' }, POLICY_REFUSAL)
+  streamed.headers.set('request-id', id)
+  const error = { type: 'invalid_request_error', message: POLICY_REFUSAL }
+  const errorStream = new Response(`event: error\ndata: ${JSON.stringify({ type: 'error', error })}\n\n`,
+    { headers: { 'content-type': 'text/event-stream', 'request-id': id } })
+  const responses = [streamed, errorStream, Response.json({ error },
+    { status: 403, headers: { 'x-request-id': id } })]
+  t.mock.method(globalThis, 'fetch', async () => responses.shift())
+  for (const status of [undefined, undefined, 403]) {
+    const prepared = await llm.prepareCall({ provider: 'packycode', model })
+    const { failure } = await send(prepared)
+    assert.equal(failure.code, 'UPSTREAM_CONTENT_POLICY')
+    assert.equal(failure.requestId, id)
+    assert.equal(failure.status, status)
+    assert.ok(!prepared.retryPolicy.retryableCodes.includes(failure.code))
+  }
+  assert.deepEqual(failed, [])
 })
 
 test(`DSH ${runtimeVersion} does not retry a missing CLI as an HTTP 400`, async t => {
