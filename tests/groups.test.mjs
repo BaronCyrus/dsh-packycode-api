@@ -85,6 +85,17 @@ test('a reading that could not reach a key is retried after a short wait, not af
   assert.equal(net.calls.length, settled)
 })
 
+test('pricing skips the retired console and model gateways that cannot serve /api/pricing', async () => {
+  const calls = []
+  const reader = createGroupReader({
+    listKeys: async () => [],
+    getHosts: () => ({ statusHost: 'https://www.packyapi.com', apiHost: 'https://slb-v1.api.fan' }),
+    fetchImpl: async url => { calls.push(url); return json(403, {}) },
+  })
+  await reader.read()
+  assert.deepEqual(calls, ['https://www.packyapi.ai/api/pricing'])
+})
+
 test('pricing keeps the catalog models\' groups and each group\'s description', () => {
   const pricing = parsePricing(PRICING)
   // jev-1.14.0 is not in the picker, but auto review asks it, so its group counts.

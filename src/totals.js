@@ -8,7 +8,8 @@
  * historical spend never shrinks the current period's progress bar. For
  * non-resetting keys (`quota_reset_period: 'never'`, `quota_limit: -1`) or
  * keys without a positive period cap, the displayed total stays remaining plus
- * used. Settings shows each key on its own row and adds nothing across keys:
+ * used. The billing fallback has no reset information, so it cannot tell us
+ * the cap. Settings shows each key on its own row and adds nothing across keys:
  * an API key cannot read the PackyCode account's own balance, and an unlimited
  * key has no amount to add.
  *
@@ -37,7 +38,9 @@ export function hasPeriodicQuota(usage) {
  * @returns `{ totalUsd, periodic, period }`.
  */
 export function quotaSummary(usage) {
-  if (usage?.unlimitedQuota === true) return { totalUsd: undefined, periodic: false, period: undefined }
+  if (usage?.unlimitedQuota === true || usage?.source === 'billing') {
+    return { totalUsd: undefined, periodic: false, period: undefined }
+  }
   if (hasPeriodicQuota(usage)) {
     return { totalUsd: amount(usage.limitUsd), periodic: true, period: normalizedPeriod(usage) }
   }

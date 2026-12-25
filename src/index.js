@@ -49,7 +49,7 @@ import { DEFAULT_IMAGE_MODEL, IMAGE_MODEL_IDS, IMAGE_QUALITIES, RETIRED_IMAGE_MO
 import { createImageController } from './image-settings.js'
 import { createImageOriginalReader } from './image-originals.js'
 import { createPackyCodeImageClient, createPackyCodeImageTool } from './images.js'
-import { normalizeHost, statusHostOrder } from './hosts.js'
+import { normalizeHost, normalizeStatusHost, statusHostOrder } from './hosts.js'
 import { createKeyChooser } from './key-chooser.js'
 import { PackyCodeKeyRing } from './key-ring.js'
 import { createModelSelectionController } from './model-selection.js'
@@ -157,7 +157,7 @@ function mountPackyCode(ctx, config, profileFiber) {
   // installed section replaces this source with its own.
   let source = () => ({
     apiHost: normalizeHost(config?.apiHost, DEFAULT_API_HOST),
-    statusHost: normalizeHost(config?.statusHost, DEFAULT_STATUS_HOST),
+    statusHost: normalizeStatusHost(config?.statusHost),
     searchProvider: fieldValue(config?.searchProvider),
     searchBackend: fieldValue(config?.searchBackend),
     hiddenModels: fieldValue(config?.hiddenModels),
@@ -178,7 +178,7 @@ function mountPackyCode(ctx, config, profileFiber) {
     const current = source() ?? {}
     return {
       apiHost: normalizeHost(current.apiHost, DEFAULT_API_HOST),
-      statusHost: normalizeHost(current.statusHost, DEFAULT_STATUS_HOST),
+      statusHost: normalizeStatusHost(current.statusHost),
     }
   }
   /**

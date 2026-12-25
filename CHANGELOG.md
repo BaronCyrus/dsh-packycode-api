@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.18
+
+- Restore chat and image key balances when the PackyAPI console times out or blocks access. The plugin now reads the same key's grant and cumulative usage from the gateway's `/v1/dashboard/billing/` endpoints. It skips the retired `packyapi.com` host and no longer requests `/api/usage/token/` from `cf.api.fan`, which returns 404 for that path.
+- Show the remaining quota and cumulative usage in Settings and the composer. The billing endpoints omit reset details, so the fallback hides the period limit and progress bar. Each refresh retains its 20-second budget and keeps the last successful balance if both routes fail.
+
 ## 1.8.17
 
 - Restore first messages and model switches on the Codex CLI route with DSH 0.2 string reminders ([#16](https://github.com/BaronCyrus/dsh-packycode-api/issues/16)). Codex and Gemini use the original DSH source to select text and match only rows with active image attachments to prepared previews.

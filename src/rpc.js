@@ -13,7 +13,7 @@
  */
 
 import { DEFAULT_API_HOST, DEFAULT_STATUS_HOST } from './constants.js'
-import { normalizeHost } from './hosts.js'
+import { normalizeHost, normalizeStatusHost } from './hosts.js'
 import { claudeTransportFor, isClaudeModel } from './claude-transport.js'
 import { isGptResponsesModel, usesCodexCli } from './gpt-fast-mode.js'
 import { isAntigravityModel } from './antigravity-models.js'
@@ -141,7 +141,7 @@ export function createPackyCodeRpc({ ring, balance, groups, hosts, preference, c
       if (preference.writable !== true) throw new Error('PackyCode host overrides are not writable in this profile')
       await preference.set({
         apiHost: normalizeHost(payload?.apiHost, hosts().apiHost),
-        statusHost: normalizeHost(payload?.statusHost, hosts().statusHost),
+        statusHost: normalizeStatusHost(payload?.statusHost, hosts().statusHost),
       })
       balance.invalidate()
       groups?.invalidate()

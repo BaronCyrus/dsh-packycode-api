@@ -27,7 +27,7 @@ import { GEMINI_GROUP, isAntigravityModel } from './antigravity-models.js'
 import { createCachedRead } from './cached-read.js'
 import { PACKYCODE_COVERED_MODEL_IDS } from './catalog.js'
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants.js'
-import { statusHostOrder } from './hosts.js'
+import { isBillingHost, statusHostOrder } from './hosts.js'
 import { ambientFetch, boundedFetch, mapLimited } from './request.js'
 
 /** A model id no gateway routes; its refusal is what names the groups. */
@@ -171,6 +171,7 @@ export function createGroupReader({
   const loadPricing = async (hosts, signal) => {
     const tried = []
     for (const host of statusHostOrder(hosts)) {
+      if (isBillingHost(host)) continue
       try {
         const response = await request(`${host}/api/pricing`, { headers: { Accept: 'application/json' } }, signal)
         if (!response.ok) throw new Error(`HTTP ${response.status}`)

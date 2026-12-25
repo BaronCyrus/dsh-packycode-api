@@ -1,18 +1,10 @@
 /**
  * Per-key balance.
  *
- * PackyCode is a new-api style relay, and an API key can read only its own
- * figures: `/api/usage/token/` reports the quota of the key that authorized
- * the request. The `/v1/dashboard/billing/*` family is per key on this gateway
- * as well — `hard_limit_usd` is the key's own grant, `total_usage` its own
- * spend in cents, and an unlimited key reports the placeholder limit
- * 100000000 — so it adds nothing and is not requested. The account's own
- * balance sits behind the dashboard API, which takes a login session rather
- * than a key. `cf.api.fan` answers 404 for the whole `/api/*` family, so a read
- * tries the status host first and falls back through the other PackyCode
- * hosts — the same fallback the PackyCode status tooling uses. A saved legacy
- * status host (`www.packyapi.com`, DNS-poisoned on mainland networks) is tried
- * after the current default, not before it.
+ * Prefer the console's /api/usage/token/ for the full quota and reset period.
+ * Where the console is unreachable, the model gateway's /v1/dashboard/billing
+ * endpoints report the same key's grant and spend. Neither route reports the
+ * user's account balance.
  *
  * Credentials and response bodies stay host-side; the browser receives only
  * the projection built here.
@@ -27,7 +19,7 @@ import {
   QUOTA_PER_USD,
   UNLIMITED_QUOTA_SENTINEL,
 } from './constants.js'
-import { statusHostOrder } from './hosts.js'
+import { isBillingHost, statusHostOrder } from './hosts.js'
 import { ambientFetch, boundedFetch, mapLimited, waitForSharedRequest } from './request.js'
 import { redactSecrets } from './secret-redactor.js'
 
@@ -35,6 +27,7 @@ export { statusHostOrder } from './hosts.js'
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const KEY_CONCURRENCY = 4
+const UNLIMITED_BILLING_USD = 100_000_000
 
 function number(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -86,32 +79,72 @@ export function parseTokenUsage(payload) {
 
 function statusMessage(status) {
   if (status === 401) return 'this API key was rejected (401)'
-  if (status === 402 || status === 403) return 'the gateway refused this key\'s balance read (402/403)'
+  if (status === 402 || status === 403) return `the gateway refused this balance read (${status})`
   if (status === 429) return 'the gateway is rate limiting balance reads (429)'
   return `the gateway answered HTTP ${status}`
 }
 
-async function getJson(url, key, { fetchImpl, timeoutMs, signal }) {
-  let response
-  try {
-    response = await boundedFetch(url, { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } }, { fetchImpl, timeoutMs, signal })
-  } catch (error) {
-    if (error.aborted) throw error.cause
-    throw new Error(error.message, { cause: error })
-  }
-  if (!response.ok) throw new Error(statusMessage(response.status))
-  try { return await response.json() }
+async function getJson(url, key, options) {
+  const response = await boundedFetch(url, { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } }, options)
+  if (!response.ok) throw Object.assign(new Error(statusMessage(response.status)), { status: response.status })
+  let payload
+  try { payload = await response.json() }
   catch { throw new Error('the gateway returned unreadable balance data') }
+  if (payload?.error || payload?.success === false || payload?.code === false) {
+    throw new Error('the gateway returned a balance error')
+  }
+  return payload
 }
 
-async function withFallback(hosts, path, key, options) {
+/** Billing quotes the grant in USD and cumulative spend in cents. Convert
+ * each to integer quota units before subtracting. Neither is a period cap. */
+async function readBilling(host, key, options) {
+  const base = `${host}/v1/dashboard/billing`
+  const subscription = await getJson(`${base}/subscription`, key, options)
+  const limit = number(subscription?.hard_limit_usd)
+  const grantedQuota = Math.round(limit * QUOTA_PER_USD)
+  if (!Number.isSafeInteger(grantedQuota) || limit < 0) throw new Error('the gateway returned an invalid billing limit')
+
+  options.signal.throwIfAborted()
+  const usage = await getJson(`${base}/usage`, key, options)
+  const cents = number(usage?.total_usage)
+  const usedQuota = Math.round(cents * (QUOTA_PER_USD / 100))
+  if (!Number.isSafeInteger(usedQuota) || cents < 0) throw new Error('the gateway returned invalid billing usage')
+
+  const unlimitedQuota = limit === UNLIMITED_BILLING_USD
+  const availableQuota = grantedQuota - usedQuota
+  return {
+    source: 'billing', unlimitedQuota, usedQuota, usedUsd: money(usedQuota),
+    ...(unlimitedQuota ? {} : { availableQuota, availableUsd: money(availableQuota) }),
+  }
+}
+
+async function readUsage(attempts, key) {
   const tried = []
-  for (const host of hosts) {
+  for (const attempt of attempts) {
+    const { host, options } = attempt
     options.signal.throwIfAborted()
+    if (attempt.timeout) {
+      tried.push(attempt.timeout)
+      continue
+    }
     try {
-      return { payload: await getJson(`${host}${path}`, key, options), host }
+      if (isBillingHost(host)) return await readBilling(host, key, options)
+      const usage = parseTokenUsage(await getJson(`${host}/api/usage/token/`, key, options))
+      if (usage?.availableUsd === undefined && !usage?.unlimitedQuota) {
+        throw new Error('the gateway returned an unrecognized usage payload')
+      }
+      return usage
     } catch (error) {
-      tried.push(`${host}: ${error instanceof Error ? error.message : String(error)}`)
+      options.signal.throwIfAborted()
+      const message = `${host}: ${error instanceof Error ? error.message : String(error)}`
+      tried.push(message)
+      // Later workers in this batch need not wait on the same dead console.
+      // Never share a key's HTTP response or failure with another key.
+      if (!isBillingHost(host) && error.timedOut) attempt.timeout = message
+      // A console access block (403) can be local to that host. A rejected
+      // credential or a rate limit should not generate more requests.
+      if ([401, 402, 429].includes(error.status)) break
     }
   }
   throw new Error(tried.join('; '))
@@ -141,16 +174,6 @@ export function createBalanceReader({
   /** Last successful per-key usage, by key id. */
   const lastGood = new Map()
 
-  const loadKey = async (entry, order, signal) => {
-    // Leave time for the remaining fallback hosts within the batch deadline.
-    const { payload } = await withFallback(order, '/api/usage/token/', entry.key, {
-      fetchImpl, timeoutMs: Math.max(1, Math.floor(timeoutMs / order.length)), signal,
-    })
-    const usage = parseTokenUsage(payload)
-    if (usage === undefined) throw new Error('the gateway returned an unrecognized usage payload')
-    return usage
-  }
-
   const load = async signal => {
     signal?.throwIfAborted()
     const hosts = getHosts()
@@ -162,11 +185,18 @@ export function createBalanceReader({
     const deadline = new AbortController()
     const batch = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
     const timer = setTimeout(() => deadline.abort(new Error('balance read timed out')), timeoutMs)
+    // Reserve time for both sequential billing requests. The last host can
+    // spend the rest of the shared deadline on either request.
+    const requests = order.reduce((count, host) => count + (isBillingHost(host) ? 2 : 1), 0)
+    const slice = Math.max(1, Math.floor(timeoutMs / requests))
+    const attempts = order.map(host => ({
+      host, options: { fetchImpl, timeoutMs: host === order.at(-1) ? timeoutMs : slice, signal: batch },
+    }))
     const read = async entry => {
       const base = { id: entry.id, label: safe(entry.label), disabled: entry.disabled === true }
       try {
         batch.throwIfAborted()
-        const usage = await waitForSharedRequest(loadKey(entry, order, batch), batch)
+        const usage = await waitForSharedRequest(readUsage(attempts, entry.key), batch)
         if (usage.name !== undefined) usage.name = safe(usage.name)
         if (usage.resetPeriod !== undefined) usage.resetPeriod = safe(usage.resetPeriod)
         return { ...base, usage }

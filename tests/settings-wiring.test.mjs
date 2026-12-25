@@ -80,6 +80,16 @@ test('installs its host-override section under its own namespace', () => {
   assert.equal(typeof seen.installed.hooks.onChange, 'function')
 })
 
+test('retired balance hosts resolve to the current console without editing saved settings', async () => {
+  const { ctx, seen } = makeContext()
+  apply(ctx)
+  seen.installed.hooks.setSource(() => ({ statusHost: 'https://www.packyapi.com/' }))
+  assert.equal((await seen.handler('status')).value.hosts.statusHost, 'https://www.packyapi.ai')
+  assert.deepEqual(seen.updates, [])
+  await seen.handler('hosts/update', { statusHost: 'https://packyapi.com/' })
+  assert.equal(seen.updates[0].patch.statusHost, 'https://www.packyapi.ai')
+})
+
 test('the settings source becomes the host resolution, and writes go back to it', async () => {
   const { ctx, seen } = makeContext()
   apply(ctx)

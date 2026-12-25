@@ -157,6 +157,23 @@ test('neither card adds its keys up: each key row carries its own balance', asyn
   assert.ok(text(fx.rows(zh.imagesTitle)[1]).includes(`${zh.keyRemaining}${zh.keyUnlimited}`))
 })
 
+test('billing fallback shows remaining and cumulative usage without inventing a period cap on either card', async t => {
+  const usd = value => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(value)
+  const usage = { source: 'billing', availableUsd: 412.72, usedUsd: 1092.55 }
+  const fx = await settingsFixture(t, {
+    chatRows: [{ id: 'chat-a', usage }], imageRows: [{ id: 'image-a', usage }],
+  })
+  for (const title of [zh.accountsTitle, zh.imagesTitle]) {
+    const row = fx.rows(title)[0]
+    const rendered = text(row)
+    assert.ok(rendered.includes(zh.billingBalance))
+    assert.ok(rendered.includes(zh.keyRemaining + usd(412.72)))
+    assert.ok(rendered.includes(zh.keyCumulativeUsed + usd(1092.55)))
+    assert.equal(rendered.includes(usd(1505.27)), false)
+    assert.equal(row.findAll(node => node.props.className === 'pkc-bar').length, 0)
+  }
+})
+
 test('periodic resetting keys size their progress bar against the period limit instead of historical totals', async t => {
   const usd = value => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(value)
   const cases = [

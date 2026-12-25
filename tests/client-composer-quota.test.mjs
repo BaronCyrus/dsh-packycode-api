@@ -407,6 +407,20 @@ test('the Settings toggle defaults to showing composer balances and can hide and
   assert.equal(composerQuotas().length, 2)
 })
 
+test('composer shows the current fallback balance and explains missing reset information', async t => {
+  const fx = composerFixture(t)
+  fx.setChat({
+    activeId: 'chat-b', fetchedAt: READ_AT,
+    keys: [{ id: 'chat-b', label: 'Main key', usage: { source: 'billing', availableUsd: 10, usedUsd: 500 } }],
+  })
+  await fx.mount()
+  assert.equal(fx.chat().figure, usd(10))
+  assert.deepEqual(fx.chat().lines, [
+    zh.composerLabel, `${zh.composerKey}: Main key`, `${zh.keyRemaining}: ${usd(10)}`,
+    `${zh.keyCumulativeUsed}: ${usd(500)}`, zh.billingBalance, `更新于 ${time(READ_AT)}`,
+  ])
+})
+
 test('composer quota hover shows period cap and cumulative spend for periodic resetting keys', async t => {
   const fx = composerFixture(t)
   fx.setChat({

@@ -310,7 +310,7 @@ test('diagnostics report how requests to the PackyCode hosts ended, with stored 
   const report = await handler('diagnostics/session', { sessionId: 'session-1' })
   assert.equal(report.ok, true)
   const { network } = report.value
-  assert.deepEqual(network.hosts.map(host => host.host), ['cf.api.fan', 'www.packyapi.ai', 'www.packyapi.com'])
+  assert.deepEqual(network.hosts.map(host => host.host), ['cf.api.fan', 'www.packyapi.ai'])
   assert.deepEqual(network.hosts[0].resolved, ['104.18.15.63', '2606:4700::6812:f3f'])
   assert.deepEqual(network.hosts[0].failed, { connect: 1 })
   assert.deepEqual(network.recentFailures.map(failure => [failure.host, failure.stage, failure.attempts]), [['cf.api.fan', 'connect', ['104.18.15.63 ETIMEDOUT']]])

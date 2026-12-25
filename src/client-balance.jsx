@@ -62,7 +62,8 @@ export function readTime(ms) {
 const RESET_KEYS = { monthly: 'resetMonthly', weekly: 'resetWeekly', daily: 'resetDaily', never: 'resetNever' }
 const PERIOD_LIMIT_KEYS = { monthly: 'periodLimitMonthly', weekly: 'periodLimitWeekly', daily: 'periodLimitDaily' }
 
-function quotaLabels(quota, t) {
+function quotaLabels(quota, usage, t) {
+  if (usage?.source === 'billing') return { used: t('keyCumulativeUsed') }
   if (!quota.periodic) return { limit: t('accountLimit'), used: t('keyUsed') }
   const limitKey = Object.hasOwn(PERIOD_LIMIT_KEYS, quota.period) ? PERIOD_LIMIT_KEYS[quota.period] : 'periodLimit'
   return { limit: t(limitKey), used: t('keyCumulativeUsed') }
@@ -73,7 +74,7 @@ export function KeyBalance({ row, t }) {
   if (!row) return null
   const usage = row?.usage
   const quota = quotaSummary(usage)
-  const labels = quotaLabels(quota, t)
+  const labels = quotaLabels(quota, usage, t)
   const remainingFigure = usage?.unlimitedQuota === true
     ? [t('keyRemaining'), t('keyUnlimited')]
     : usage?.availableUsd === undefined ? undefined : [t('keyRemaining'), formatUsd(usage.availableUsd)]
@@ -83,7 +84,7 @@ export function KeyBalance({ row, t }) {
     ? [remainingFigure, limitFigure, usedFigure]
     : [remainingFigure, usedFigure, limitFigure]).filter(Boolean)
   const resetKey = typeof usage?.resetPeriod === 'string' ? usage.resetPeriod.trim().toLowerCase() : undefined
-  const meta = [
+  const meta = usage?.source === 'billing' ? t('billingBalance') : [
     usage?.name === undefined ? t('keyNameUnknown') : `${t('keyName')} ${usage.name}`,
     resetKey !== undefined && Object.hasOwn(RESET_KEYS, resetKey) ? t(RESET_KEYS[resetKey]) : undefined,
   ].filter(Boolean).join(' · ')
@@ -115,12 +116,13 @@ export function QuotaHover({ row, fetchedAt, loading = false, failed = false, em
   const usage = row?.usage
   const unlimited = usage?.unlimitedQuota === true
   const quota = quotaSummary(usage)
-  const labels = quotaLabels(quota, t)
+  const labels = quotaLabels(quota, usage, t)
   const remaining = unlimited ? t('keyUnlimited') : formatUsd(usage?.availableUsd)
   const stale = usage !== undefined && (failed || row.stale !== undefined)
   const display = remaining ?? empty
   const usedLine = `${labels.used}: ${formatUsd(usage?.usedUsd) ?? '—'}`
-  const limitLine = `${labels.limit}: ${unlimited ? t('keyUnlimited') : formatUsd(quota.totalUsd) ?? '—'}`
+  const limitLine = labels.limit === undefined ? t('billingBalance')
+    : `${labels.limit}: ${unlimited ? t('keyUnlimited') : formatUsd(quota.totalUsd) ?? '—'}`
   const details = [
     copy.title,
     row?.label ? `${copy.key}: ${row.label}` : undefined,

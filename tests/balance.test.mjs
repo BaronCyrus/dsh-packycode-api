@@ -73,6 +73,9 @@ function routedFetch(routes) {
 
 const KEYS = [{ id: 'a', label: 'primary', key: 'sk-aaaaaaaaaaaaaaaa', disabled: false }]
 const HOSTS = { apiHost: 'https://cf.api.fan', statusHost: 'https://www.packyapi.ai' }
+const TOKEN_URL = HOSTS.statusHost + '/api/usage/token/'
+const SUBSCRIPTION_URL = HOSTS.apiHost + '/v1/dashboard/billing/subscription'
+const USAGE_URL = HOSTS.apiHost + '/v1/dashboard/billing/usage'
 const manyKeys = Array.from({ length: 9 }, (_, i) => ({ id: String(i), label: 'key ' + i, key: 'fixture-' + i }))
 
 test('balance reads keep input order and limit simultaneous keys to four', async () => {
@@ -169,9 +172,7 @@ test('late balance reads cannot overwrite a fresh cache or its last successful v
   assert.match(stale.stale.error, /offline/)
 })
 
-test('a balance read requests only per-key usage, never the billing family', async () => {
-  // PackyCode answers `/v1/dashboard/billing/*` per key too (its grant, its
-  // spend in cents), so those requests could only repeat this row.
+test('a working console needs just one token usage request and no billing calls', async () => {
   const requests = []
   const reader = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => HOSTS,
     fetchImpl: async (url, init) => {
@@ -230,27 +231,27 @@ test('an invalid JSON balance response never exposes a secret from its parse err
   assert.equal(JSON.stringify(value).includes(KEYS[0].key), false)
 })
 
-test('falls back to the other host when the configured one cannot answer', async () => {
+test('a custom status host still gets the token path before the default console', async () => {
   const { fetchImpl, calls } = routedFetch([
-    { prefix: 'https://cf.api.fan/api/usage/token/', reply: { error: 'not found' }, status: 404 },
-    { prefix: 'https://www.packyapi.ai/api/usage/token/', reply: TOKEN_USAGE },
+    { prefix: 'https://status.example/api/usage/token/', reply: { error: 'not found' }, status: 404 },
+    { prefix: TOKEN_URL, reply: TOKEN_USAGE },
   ])
-  const reader = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => ({ apiHost: 'https://cf.api.fan', statusHost: 'https://cf.api.fan' }), fetchImpl })
+  const reader = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => ({ ...HOSTS, statusHost: 'https://status.example' }), fetchImpl })
   const value = await reader.read()
   assert.equal(value.keys[0].error, undefined)
   assert.equal(value.keys[0].usage.limitUsd, 500)
-  assert.deepEqual(calls, ['https://cf.api.fan/api/usage/token/', 'https://www.packyapi.ai/api/usage/token/'])
+  assert.deepEqual(calls, ['https://status.example/api/usage/token/', TOKEN_URL])
 })
 
 test('a rejected key reports its own error without failing the whole read', async () => {
-  const { fetchImpl } = routedFetch([
-    { prefix: 'https://www.packyapi.ai/api/usage/token/', reply: { error: { message: '无效的令牌' } }, status: 401 },
-    { prefix: 'https://cf.api.fan/api/usage/token/', reply: { error: { message: '无效的令牌' } }, status: 401 },
+  const { fetchImpl, calls } = routedFetch([
+    { prefix: TOKEN_URL, reply: { error: { message: '无效的令牌' } }, status: 401 },
   ])
   const reader = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => HOSTS, fetchImpl })
   const value = await reader.read()
   assert.equal(value.keys[0].usage, undefined)
   assert.match(value.keys[0].error, /rejected \(401\)/u)
+  assert.deepEqual(calls, [TOKEN_URL])
 })
 
 test('each key reports with its own credential, so a rejected key leaves the others intact', async () => {
@@ -264,8 +265,6 @@ test('each key reports with its own credential, so a rejected key leaves the oth
       prefix: 'https://www.packyapi.ai/api/usage/token/',
       reply: (_url, options) => (isBad(options) ? jsonResponse({ error: { message: '无效的令牌' } }, 401) : jsonResponse(TOKEN_USAGE)),
     },
-    { prefix: 'https://www.packyapi.com/api/usage/token/', reply: { error: { message: '无效的令牌' } }, status: 401 },
-    { prefix: 'https://cf.api.fan/api/usage/token/', reply: { error: 'not found' }, status: 404 },
   ])
   const reader = createBalanceReader({ listKeys: async () => keys, getHosts: () => HOSTS, fetchImpl })
   const value = await reader.read()
@@ -296,7 +295,7 @@ test('caches a read, shares one in flight, and forgets on invalidate', async () 
   assert.equal(calls, 2)
 })
 
-test('a saved legacy status host is tried after the current default, never first', async () => {
+test('retired console addresses are skipped even if saved in the profile', async () => {
   const { fetchImpl, calls } = routedFetch([
     { prefix: 'https://www.packyapi.ai/api/usage/token/', reply: TOKEN_USAGE },
   ])
@@ -305,39 +304,208 @@ test('a saved legacy status host is tried after the current default, never first
   const value = await reader.read()
   assert.equal(value.keys[0].usage.availableUsd, 499.252884)
   assert.match(calls[0], /^https:\/\/www\.packyapi\.ai\//u)
-  assert.deepEqual(statusHostOrder(legacy), ['https://www.packyapi.ai', 'https://www.packyapi.com', 'https://cf.api.fan'])
+  assert.deepEqual(statusHostOrder(legacy), [HOSTS.statusHost, HOSTS.apiHost])
+  assert.deepEqual(statusHostOrder({ apiHost: 'https://www.packyapi.com', statusHost: 'https://packyapi.com/' }), [HOSTS.statusHost, HOSTS.apiHost])
   // An explicit non-legacy override still goes first.
   assert.equal(statusHostOrder({ apiHost: 'https://cf.api.fan', statusHost: 'https://status.example' })[0], 'https://status.example')
 })
 
-test('an unreachable host is reported with the transport cause, and the legacy host still answers', async () => {
-  const dnsFailure = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('getaddrinfo ENOTFOUND www.packyapi.ai'), { code: 'ENOTFOUND' }) })
-  const { fetchImpl } = routedFetch([
-    { prefix: 'https://www.packyapi.ai/', reply: () => { throw dnsFailure } },
-    { prefix: 'https://www.packyapi.com/api/usage/token/', reply: TOKEN_USAGE },
+test('a console timeout falls back to the same key’s billing pair within the refresh budget', async t => {
+  const timeouts = []
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const controller = new AbortController()
+    timeouts.push({ ms, controller })
+    return controller.signal
+  })
+  const calls = []
+  const reader = createBalanceReader({
+    listKeys: async () => KEYS, getHosts: () => HOSTS,
+    fetchImpl: async (url, { headers, signal, redirect }) => {
+      calls.push(url)
+      assert.equal(redirect, 'error')
+      assert.equal(headers.Authorization, 'Bearer ' + KEYS[0].key)
+      signal.throwIfAborted()
+      if (url === TOKEN_URL) return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+      if (url === SUBSCRIPTION_URL) return jsonResponse({ object: 'billing_subscription', hard_limit_usd: 500 })
+      if (url === USAGE_URL) return jsonResponse({ object: 'list', total_usage: 74.7116, extra: KEYS[0].key })
+      assert.fail('unexpected host or path')
+    },
+  })
+  const reading = reader.read({ force: true })
+  await tick()
+  assert.deepEqual(calls, [TOKEN_URL])
+  timeouts[0].controller.abort()
+  const result = await reading
+  assert.deepEqual(calls, [TOKEN_URL, SUBSCRIPTION_URL, USAGE_URL])
+  assert.ok(timeouts[0].ms > 0 && timeouts[0].ms < 10_000)
+  assert.ok(timeouts.slice(1).every(({ ms }) => ms > timeouts[0].ms && ms <= 20_000))
+  assert.deepEqual(result.keys[0].usage, {
+    source: 'billing', unlimitedQuota: false, availableQuota: 249626442, availableUsd: 499.252884,
+    usedQuota: 373558, usedUsd: 0.747116,
+  })
+  assert.equal('account' in result, false)
+  assert.equal(JSON.stringify(result).includes(KEYS[0].key), false)
+  await reader.read()
+  assert.equal(calls.length, 3, 'the fallback reading is cached')
+})
+
+test('queued keys skip a timed-out console only for the current batch', async t => {
+  const deadlines = []
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const controller = new AbortController()
+    deadlines.push(controller)
+    return controller.signal
+  })
+  let online = false, consoleCalls = 0
+  const reader = createBalanceReader({
+    listKeys: async () => manyKeys, getHosts: () => HOSTS,
+    fetchImpl: async (url, { signal }) => {
+      if (url === TOKEN_URL) {
+        consoleCalls++
+        if (online) return jsonResponse(TOKEN_USAGE)
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+      }
+      if (url === SUBSCRIPTION_URL) return jsonResponse({ hard_limit_usd: 50 })
+      if (url === USAGE_URL) return jsonResponse({ total_usage: 125 })
+      assert.fail('unexpected host or path')
+    },
+  })
+  const reading = reader.read()
+  await tick()
+  assert.equal(consoleCalls, 4)
+  for (const controller of deadlines) controller.abort()
+  await tick()
+  assert.equal(consoleCalls, 4)
+  assert.ok((await reading).keys.every(row => row.usage.availableUsd === 48.75))
+  online = true
+  assert.ok((await reader.read({ force: true })).keys.every(row => row.usage.resetPeriod === 'monthly'))
+  assert.equal(consoleCalls, 4 + manyKeys.length)
+})
+
+test('a stalled billing usage request cannot outlive the batch or commit an incomplete reading', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let pending
+  const reader = createBalanceReader({
+    listKeys: async () => KEYS, getHosts: () => HOSTS,
+    fetchImpl: async (url, { signal }) => {
+      if (url === TOKEN_URL) return jsonResponse({}, 403)
+      if (url === SUBSCRIPTION_URL) return jsonResponse({ hard_limit_usd: 50 })
+      pending = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    },
+  })
+  const reading = reader.read({ force: true })
+  await tick()
+  assert.equal(pending.aborted, false)
+  t.mock.timers.tick(20_000)
+  const [row] = (await reading).keys
+  assert.equal(pending.aborted, true)
+  assert.match(row.error, /timed out/)
+  assert.equal(row.usage, undefined)
+})
+
+test('billing stays per key after a console block, including zero remaining and unlimited grants', async () => {
+  const keys = manyKeys.slice(0, 3)
+  const reader = createBalanceReader({
+    listKeys: async () => keys, getHosts: () => HOSTS,
+    fetchImpl: async (url, { headers }) => {
+      const index = keys.findIndex(entry => headers.Authorization === 'Bearer ' + entry.key)
+      if (url === TOKEN_URL) return jsonResponse({}, 403)
+      if (url === SUBSCRIPTION_URL) return jsonResponse({ hard_limit_usd: [1, '100000000', 1505.27][index] })
+      if (url === USAGE_URL) return jsonResponse({ total_usage: [100, 0, '109255'][index] })
+      assert.fail('unexpected host or path')
+    },
+  })
+  const [empty, unlimited, periodic] = (await reader.read()).keys
+  assert.equal(empty.usage.availableUsd, 0)
+  assert.equal(unlimited.usage.unlimitedQuota, true)
+  assert.equal(unlimited.usage.availableUsd, undefined)
+  assert.equal(unlimited.usage.usedUsd, 0)
+  assert.equal(periodic.usage.availableUsd, 412.72)
+  assert.equal(periodic.usage.usedUsd, 1092.55)
+  assert.equal(periodic.usage.limitUsd, undefined)
+  assert.equal(periodic.usage.resetPeriod, undefined)
+})
+
+test('explicit model endpoints use billing directly and never combine replies across hosts', async () => {
+  const optimized = 'https://slb-v1.api.fan'
+  const { calls, fetchImpl } = routedFetch([
+    { prefix: optimized + '/v1/dashboard/billing/subscription', reply: { hard_limit_usd: 700 } },
+    { prefix: optimized + '/v1/dashboard/billing/usage', status: 503 },
+    { prefix: TOKEN_URL, reply: { data: { name: 'missing usage' } } },
+    { prefix: SUBSCRIPTION_URL, reply: { hard_limit_usd: 20 } },
+    { prefix: USAGE_URL, reply: { total_usage: 125 } },
+  ])
+  const reader = createBalanceReader({
+    listKeys: async () => KEYS, getHosts: () => ({ ...HOSTS, statusHost: optimized }), fetchImpl,
+  })
+  assert.equal((await reader.read()).keys[0].usage.availableUsd, 18.75)
+  assert.deepEqual(calls, [optimized + '/v1/dashboard/billing/subscription', optimized + '/v1/dashboard/billing/usage',
+    TOKEN_URL, SUBSCRIPTION_URL, USAGE_URL])
+})
+
+test('partial or malformed billing data preserves the last complete balance and its timestamp', async () => {
+  let consoleUp = true, clock = 123, limit, spend
+  const reader = createBalanceReader({
+    listKeys: async () => KEYS, getHosts: () => HOSTS, now: () => clock,
+    fetchImpl: async url => {
+      if (url === TOKEN_URL) return consoleUp ? jsonResponse(TOKEN_USAGE) : jsonResponse({}, 503)
+      if (url === SUBSCRIPTION_URL) return jsonResponse({ hard_limit_usd: limit })
+      if (url === USAGE_URL) return jsonResponse(spend)
+      assert.fail('unexpected host or path')
+    },
+  })
+  await reader.read()
+  consoleUp = false
+  clock = 456
+  for (const pair of [[null, {}], [1e100, {}], [10, {}], [10, { total_usage: -1 }],
+    [10, { total_usage: 'NaN' }], [10, { total_usage: 0, error: { message: KEYS[0].key } }]]) {
+    ;[limit, spend] = pair
+    const [row] = (await reader.read({ force: true })).keys
+    assert.equal(row.stale.fetchedAt, 123)
+    assert.deepEqual(row.usage, parseTokenUsage(TOKEN_USAGE))
+    assert.equal(JSON.stringify(row).includes(KEYS[0].key), false)
+  }
+  consoleUp = true
+  assert.equal((await reader.read({ force: true })).keys[0].stale, undefined)
+})
+
+test('cancellation between the two billing requests stops the refresh', async () => {
+  const cancel = new AbortController()
+  const { calls, fetchImpl } = routedFetch([
+    { prefix: TOKEN_URL, status: 503 },
+    { prefix: SUBSCRIPTION_URL, reply: () => {
+      cancel.abort()
+      return jsonResponse({ hard_limit_usd: 42 })
+    } },
   ])
   const reader = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => HOSTS, fetchImpl })
-  assert.equal((await reader.read()).keys[0].usage.limitUsd, 500)
+  await assert.rejects(reader.read({ force: true, signal: cancel.signal }), { name: 'AbortError' })
+  await tick()
+  assert.deepEqual(calls, [TOKEN_URL, SUBSCRIPTION_URL])
+})
 
-  const { fetchImpl: down } = routedFetch([
-    { prefix: 'https://www.packyapi.', reply: () => { throw dnsFailure } },
-    { prefix: 'https://cf.api.fan/api/usage/token/', reply: { error: 'not found' }, status: 404 },
+test('unreachable console and failed billing report both causes without exposing response data', async () => {
+  const dnsFailure = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('getaddrinfo ENOTFOUND www.packyapi.ai'), { code: 'ENOTFOUND' }) })
+  const { fetchImpl } = routedFetch([
+    { prefix: TOKEN_URL, reply: () => { throw dnsFailure } },
+    { prefix: SUBSCRIPTION_URL, reply: { error: { message: KEYS[0].key } }, status: 401 },
   ])
-  const failing = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => HOSTS, fetchImpl: down })
-  const value = await failing.read()
+  const reader = createBalanceReader({ listKeys: async () => KEYS, getHosts: () => HOSTS, fetchImpl })
+  const value = await reader.read()
   assert.match(value.keys[0].error, /fetch failed \(ENOTFOUND\)/u)
+  assert.match(value.keys[0].error, /rejected \(401\)/u)
+  assert.equal(JSON.stringify(value).includes(KEYS[0].key), false)
 })
 
 test('a failed read keeps the last balance each key reported, marked stale', async () => {
   let up = true
   let clock = 1_000
-  const { fetchImpl } = routedFetch([
+  const { fetchImpl, calls } = routedFetch([
     {
       prefix: 'https://www.packyapi.ai/api/usage/token/',
       reply: () => (up ? jsonResponse(TOKEN_USAGE) : jsonResponse({ error: 'busy' }, 429)),
     },
-    { prefix: 'https://www.packyapi.com/api/usage/token/', reply: () => jsonResponse({ error: 'busy' }, 429) },
-    { prefix: 'https://cf.api.fan/api/usage/token/', reply: { error: 'not found' }, status: 404 },
   ])
   let keys = KEYS
   const reader = createBalanceReader({ listKeys: async () => keys, getHosts: () => HOSTS, fetchImpl, now: () => clock })
@@ -351,6 +519,7 @@ test('a failed read keeps the last balance each key reported, marked stale', asy
   assert.equal(second.keys[0].stale.fetchedAt, 1_000)
   assert.match(second.keys[0].stale.error, /429/u)
   assert.equal(second.keys[0].error, undefined)
+  assert.deepEqual(calls, [TOKEN_URL, TOKEN_URL], 'a rate limit does not trigger extra requests')
 
   // A key that is no longer stored takes its last balance with it.
   keys = [{ id: 'b', label: 'other', key: 'sk-bbbbbbbbbbbbbbbb', disabled: false }]
