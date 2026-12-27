@@ -40,6 +40,16 @@ function matchesReceipt(message, ticket) {
   return message?.role === 'tool' && message.source?.kind === 'tool' && message.toolCallId === ticket
 }
 
+// For a rejected delivery only, check the receipt hidden by the new
+// checkpoint as if it were still visible. This view is never sent to Codex.
+function deliveryHistory(messages, policy) {
+  if (!policy.compactedReceipt || messages.some(m => m.role === 'tool' || m.role === 'assistant')) return messages
+  const index = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
+  if (index < 0) return messages
+  const receipt = policy.compactedReceipt(messages[index])
+  return receipt ? messages.toSpliced(index + 1, 0, receipt) : messages
+}
+
 function compactedBefore(messages, history, boundary, previous) {
   const checkpoint = messages.findLastIndex(m => m.role === 'user' && m.source?.kind === 'compact-checkpoint')
   return checkpoint >= 0 && checkpoint < boundary && checkpointKey(history) !== previous
@@ -240,8 +250,10 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     if (entry?.busy) throw new Error('This Codex session is already busy.')
     // A rejected stop leaves no assistant message. The retry must still refer
     // to the exact receipt, even if DSH has since admitted more user input.
-    const boundary = request.messages.findLastIndex(m => m.role === 'tool' || m.role === 'assistant')
-    const receipt = request.messages[boundary]
+    const saved = entry?.undelivered
+    const steps = saved ? deliveryHistory(request.messages, policy) : request.messages
+    const boundary = steps.findLastIndex(m => m.role === 'tool' || m.role === 'assistant')
+    const receipt = steps[boundary]
     // Only the DSH reader timed out. A single retry may drain the original
     // producer, including events it queued during backoff. Never repost input.
     const idle = entry?.idle
@@ -257,13 +269,12 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
         throw new Error(EXPIRED)
       }
     }
-    const saved = entry?.undelivered
     if (saved) {
       entry.undelivered = undefined
       const sameStep = saved.steering ? entry.turn && entry.waitingForInput : !user || user === saved.user
       if (!sameStep || entry.identity !== identity || entry.contextWindow !== model.contextWindow || entry.revision !== revision?.()
         || !matchesReceipt(receipt, saved.ticket) || receipt.id !== saved.receipt
-        || !compactedBefore(request.messages, history, boundary, saved.checkpoints)) {
+        || !compactedBefore(steps, history, boundary, saved.checkpoints)) {
         dispose(entry)
         throw new Error(EXPIRED)
       }
@@ -312,7 +323,7 @@ export function createCodexTransport({ binary = locateCodex, access = () => ({})
     // A rejected steering pause keeps the live turn. Reuse the receipt only
     // for this step's input boundary, never issue another tool call for it.
     const ticket = entry?.ticket ?? saved?.ticket ?? idle?.ticket
-    const additions = idle ? [] : continuation ? additionalInput(entry, request.messages, history, boundary, ticket) : undefined
+    const additions = idle ? [] : continuation ? additionalInput(entry, steps, history, boundary, ticket) : undefined
     const blocks = additions ? additions.flatMap(m => m.blocks) : review ? reviewInput(request)
       : promptBlocks(history, request.purpose, entry?.lastUser, entry ? resume : -1, 'Codex CLI')
     if (!entry) {

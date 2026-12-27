@@ -1,5 +1,6 @@
 packages:
   - tests/fixtures/host-v030
+  - tests/fixtures/host-v040
 
 # Each fixture resolves peers against its own DSH and Cordis versions.
 resolvePeersFromWorkspaceRoot: false

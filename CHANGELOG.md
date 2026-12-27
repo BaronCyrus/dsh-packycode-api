@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0
+
+- Support DSH 0.4.0 release candidates from `0.4.0-rc.1` with Cordis 4.3.0 and pi-ai 1.11.0. The profile loader accepts the plugin without a version exemption. All previously supported hosts remain in range.
+- Recover a completed Codex reply or pending steering input when DSH compacts the last tool result during overflow recovery. The plugin checks the replacement against the initiating session's original receipt before continuing. It never replays the tool or treats summary text as a receipt.
+- Run the same integration suite on isolated DSH 0.3 and 0.4 packages, including model preparation, session titles, image handling, tool registration, client slots and long conversations. Test authenticated RPC on both hosts.
+
 ## 1.8.18
 
 - Restore chat and image key balances when the PackyAPI console times out or blocks access. The plugin now reads the same key's grant and cumulative usage from the gateway's `/v1/dashboard/billing/` endpoints. It skips the retired `packyapi.com` host and no longer requests `/api/usage/token/` from `cf.api.fan`, which returns 404 for that path.

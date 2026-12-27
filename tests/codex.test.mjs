@@ -919,6 +919,18 @@ const checkpoint = id => createUserMessage({
   content: [{ type: 'text', text: 'Summary ' + id }],
 })
 
+function replaceThroughReceipt(session, receipt) {
+  const summary = checkpoint('overflow')
+  const end = { seq: 1, type: 'tool/result', data: { message: receipt } }
+  const replacement = {
+    seq: 2, type: 'user/message', data: summary,
+    surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 }, sourceEventSeqs: [0, 1],
+  }
+  session.surface = { nodes: [2] }
+  session.eventAt = seq => [undefined, end, replacement][seq]
+  return { summary, end, replacement }
+}
+
 test('after compaction a confirmed receipt anchors an explicit follow-up on the retained CLI', async t => {
   const { step, state, receipt, codex, agent } = await setup(t)
   state.mode = 'workspace-write'
@@ -1088,6 +1100,43 @@ async function overflowAtSteeringPause(t) {
   assert.equal(failed.finish.failure?.code, 'CONTEXT_WINDOW_EXCEEDED')
   assert.equal(codex.hasPendingTurn(agent.session.id), true)
   return { ...fx, pair, first }
+}
+
+test('a checkpoint covering the receipt resumes the same Codex turn with only the admitted steering input', async t => {
+  const { step, agent, state, pair, http } = await overflowAtSteeringPause(t)
+  const { summary } = replaceThroughReceipt(agent.session, pair[1])
+  const end = await step([summary, user('host context', 'runtime-context'), ...agent.inbox.nextStep.splice(0)])
+  assert.deepEqual(data(end), { notes: [[{ type: 'text', text: 'new instruction' }]], turns: 1, text: 'oversize-steer' })
+  assert.equal(end.call, undefined)
+  assert.equal(state.processCount, 1)
+  assert.deepEqual(http, [])
+})
+
+for (const change of ['stale', 'source', 'uncited', 'append', 'receipt', 'ticket', 'permissions', 'new input']) {
+  test('an overflow checkpoint cannot restore an unrelated Codex reply: ' + change, async t => {
+    const { step, agent, receipt, state, codex, http } = await setup(t)
+    const first = user('oversize-final')
+    const action = await step([first])
+    const result = await receipt(action)
+    assert.equal((await step([first, action.message(), result])).finish.failure.code, 'CONTEXT_WINDOW_EXCEEDED')
+    const { summary, end, replacement } = replaceThroughReceipt(agent.session, result)
+    const messages = [summary]
+    if (change === 'stale') agent.session.surface.nodes = []
+    if (change === 'source') replacement.data = { ...summary, source: checkpoint('different').source }
+    if (change === 'uncited') replacement.sourceEventSeqs = [0]
+    if (change === 'append') replacement.surfaceOp = 'append'
+    if (change === 'receipt') end.data.message = { ...result, id: 'other' }
+    if (change === 'ticket') end.data.message = { ...result, toolCallId: 'codex_item_other' }
+    if (change === 'permissions') state.mode = 'workspace-write'
+    if (change === 'new input') messages.push(user('different task'))
+    const rejected = await step(messages)
+    assert.match(rejected.finish.failure?.message ?? '', /expired/)
+    assert.equal(rejected.answer, '')
+    assert.equal(rejected.call, undefined)
+    assert.equal(state.processCount, 1)
+    assert.equal(codex.stats().live, 0)
+    assert.deepEqual(http, [])
+  })
 }
 
 for (const admitted of [false, true]) test('overflow at a steering pause resumes the same turn with input ' +

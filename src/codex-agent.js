@@ -10,6 +10,23 @@ export const CODEX_CALL_PREFIX = 'codex_item_'
 const PENDING = 'This Codex activity no longer belongs to the active turn.'
 const NO_PERMISSIONS = { permissions: {}, scope: 'turn' }
 
+// DSH 0.4 can replace even the last tool result on overflow. Only the
+// initiating session's committed replacement can attest to that receipt.
+// Never infer it from quoted tool output in the summary.
+function compactedReceipt(session, checkpoint) {
+  const compactionId = checkpoint.source?.compactionId
+  if (!compactionId || !checkpoint.id || !session.surface?.nodes || !session.eventAt) return
+  const seq = session.surface.nodes.findLast(seq => session.eventAt(seq)?.data?.id === checkpoint.id)
+  if (seq === undefined) return
+  const event = session.eventAt(seq)
+  const op = event.surfaceOp
+  if (event.type !== 'user/message' || event.data.source?.kind !== 'compact-checkpoint'
+    || event.data.source.compactionId !== compactionId || op?.op !== 'replace'
+    || !event.sourceEventSeqs?.includes(op.endSeq)) return
+  const end = session.eventAt(op.endSeq)
+  if (end?.type === 'tool/result') return end.data.message
+}
+
 /** Put the actual operation first. The desktop approval panel has limited space,
  * and Codex also sends identifiers, parsed command summaries and rule proposals.
  * This bridge accepts a single action only, never a persistent rule change. */
@@ -134,6 +151,7 @@ export function createCodexBridge({ serviceFor }) {
       const access = codexAccess(agent, request.sessionId, serviceFor)
       const binding = bindings.get(agent?.session?.id)
       if (binding && binding.agent === agent && request.codexTool && access.respond) {
+        access.compactedReceipt = checkpoint => compactedReceipt(agent.session, checkpoint)
         access.receipt = (args, text, meta) => {
           if (bindings.get(agent.session.id) !== binding) throw new Error(PENDING)
           const id = CODEX_CALL_PREFIX + randomUUID()

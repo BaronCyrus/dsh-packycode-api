@@ -5,7 +5,8 @@ import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { HostConnectionService, serverResponseSchema } from '@deepseek-ai/dsh-client-connection'
 import { Context as Context020, HostConnectionService as Connection020, serverResponseSchema as response020 } from 'packycode-host-v020-fixture'
-import * as rc from 'packycode-host-v030-fixture'
+import * as rc030 from 'packycode-host-v030-fixture'
+import * as rc040 from 'packycode-host-v040-fixture'
 
 import * as packycode from '../src/index.js'
 import { fakeCredentials, stubClaudeLatest } from './helpers.mjs'
@@ -13,7 +14,10 @@ import { fakeCredentials, stubClaudeLatest } from './helpers.mjs'
 const hosts = [
   { name: 'DSH 0.2.0-rc.2', Context: Context020, Connection: Connection020, responseSchema: response020 },
   { name: 'DSH 0.2.1-rc.2', Context, Connection: HostConnectionService, responseSchema: serverResponseSchema },
-  { name: `DSH ${rc.getDshRuntimeVersion()}`, Context: rc.Context, Connection: rc.HostConnectionService, responseSchema: rc.serverResponseSchema, Authentication: rc.ConnectionAuthentication },
+  ...[rc030, rc040].map(host => ({
+    name: `DSH ${host.getDshRuntimeVersion()}`, Context: host.Context, Connection: host.HostConnectionService,
+    responseSchema: host.serverResponseSchema, Authentication: host.ConnectionAuthentication,
+  })),
 ]
 const COOKIE = 'fixture-session=authenticated'
 
